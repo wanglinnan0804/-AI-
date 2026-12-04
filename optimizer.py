@@ -29,6 +29,7 @@ from prompts.templates import (
     DEFAULT_QUALITY,
     STOP_WORDS,
     VERSION_NAMES,
+    SCORE_DETECTORS,
 )
 
 
@@ -50,16 +51,87 @@ def optimize(raw_prompt: str) -> list[dict]:
 
     # 强制规则模式（调试用）
     if config.FORCE_RULE_MODE:
-        return _rule_based_optimize(raw_prompt)
+        return _with_scores(_rule_based_optimize(raw_prompt), raw_prompt)
 
     # 有 Key 才尝试调用大模型
     if config.API_KEY:
         try:
-            return _llm_optimize(raw_prompt)
+            return _with_scores(_llm_optimize(raw_prompt), raw_prompt)
         except Exception as exc:  # 任何异常都降级
             print(f"[A-optimizer] LLM 调用失败，降级到规则模式：{exc}")
 
-    return _rule_based_optimize(raw_prompt)
+    return _with_scores(_rule_based_optimize(raw_prompt), raw_prompt)
+
+
+def score_prompt(prompt: str, negative: str = "") -> dict:
+    """A 模块自研：提示词质量加权打分算法。
+
+    对任意一条提示词，按 config.SCORE_WEIGHTS 的六个维度加权求总分（0~100）。
+    每个维度按"命中的信号词数 / 达标命中数"计算覆盖率，再乘权重求和。
+    权重与信号词表都可配置，不是写死的 if-else。
+
+    Args:
+        prompt:   提示词正文
+        negative: 负面词（可选，参与"负面词"维度检测）
+
+    Returns:
+        {"总分": 82, "等级": "良好", "维度": {...}, "命中详情": {...}}
+    """
+    text = (prompt or "") + "，" + (negative or "")
+
+    dim_scores = {}
+    hit_details = {}
+    total = 0.0
+    weight_sum = 0.0
+
+    for dim, detector in SCORE_DETECTORS.items():
+        signals = detector["signals"]
+        full_hits = detector["full_hits"]
+        # 命中几个不同的信号词
+        hits = [s for s in signals if s in text]
+        coverage = min(len(hits) / full_hits, 1.0)
+        weight = float(config.SCORE_WEIGHTS.get(dim, 0))
+
+        dim_scores[dim] = round(coverage * 100, 1)
+        hit_details[dim] = hits[:6]
+        total += coverage * 100 * weight
+        weight_sum += weight
+
+    # 权重归一化：用户把权重改成任意数字都能正确工作
+    final = round(total / weight_sum, 1) if weight_sum else 0.0
+    grade = "待改进"
+    for threshold, name in config.SCORE_GRADE:
+        if final >= threshold:
+            grade = name
+            break
+
+    return {"总分": final, "等级": grade, "维度": dim_scores, "命中详情": hit_details}
+
+
+def _with_scores(versions: list[dict], raw_prompt: str) -> list[dict]:
+    """给三版结果附上质量分（向后兼容：只加字段，不改原有字段）。"""
+    for v in versions:
+        v["质量分"] = score_prompt(v.get("text", ""), v.get("negative", ""))
+    return versions
+
+
+def compare_quality(raw_prompt: str, versions: list[dict]) -> dict:
+    """对照实验用：原始提示词 vs 优化后各版的打分对比。D 可直接展示。"""
+    before = score_prompt(raw_prompt)
+    after = []
+    for v in versions:
+        s = v.get("质量分") or score_prompt(v.get("text", ""), v.get("negative", ""))
+        after.append({
+            "version": v.get("version", ""),
+            "总分": s["总分"],
+            "等级": s["等级"],
+        })
+    best = max((a["总分"] for a in after), default=0)
+    return {
+        "原始提示词": {"总分": before["总分"], "等级": before["等级"]},
+        "优化后各版": after,
+        "最高提升": round(best - before["总分"], 1),
+    }
 
 
 def analyze(raw_prompt: str) -> dict:
@@ -268,5 +340,8 @@ if __name__ == "__main__":
     test = "画一个古风湖边亭子，好看一点"
     print("输入：", test)
     print("需求分析：", json.dumps(analyze(test), ensure_ascii=False, indent=2))
+    versions = optimize(test)
     print("三版优化结果：")
-    print(json.dumps(optimize(test), ensure_ascii=False, indent=2))
+    print(json.dumps(versions, ensure_ascii=False, indent=2))
+    print("\n质量对比（原始 vs 优化后）：")
+    print(json.dumps(compare_quality(test, versions), ensure_ascii=False, indent=2))
