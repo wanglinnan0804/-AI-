@@ -441,14 +441,27 @@ def _rule_versions(raw_prompt: str, answers: dict, profile: dict) -> list[dict]:
     negative = "，".join(base_slots.pop("负面词", [])) if "负面词" in base_slots else ""
 
     standard = copy.deepcopy(base_slots)
+
+    # 专业增强版：把已有信息整理成验收清单，再补两条可执行的通用要求。
+    # 不写死具体领域内容，任何任务都能用。
     pro = copy.deepcopy(base_slots)
+    checklist = [
+        f"{name}：{'；'.join(str(x) for x in vals)}"
+        for name, vals in base_slots.items()
+        if name != core and vals
+    ]
+    if checklist:
+        pro["验收清单"] = checklist[:5]
+    pro.setdefault("其他", []).extend([
+        "逐条对应上面的要求，不要写空话",
+        "每项给出能判断做到没做到的标准",
+    ])
+
+    # 极简版：只留核心和第二个关键槽位，其余全部去掉。
     minimal = {core: list(base_slots.get(core, []))}
-    for name in profile["核心槽位"][1:3]:
+    for name in profile["核心槽位"][1:2]:
         if name in base_slots:
             minimal[name] = list(base_slots[name])
-
-    # 专业版：不堆砌模板话，只加一条通用的"具体化"要求
-    pro.setdefault("其他", []).append("请给出具体可执行的细节和例子")
 
     return [
         _make_version("standard", render(standard, profile, negative), negative,
