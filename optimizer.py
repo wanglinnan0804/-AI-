@@ -41,25 +41,24 @@ from prompts.templates import (
     VAGUE_WORDS_V2,
 )
 
-# 三版 = 三种写法风格，不是同一版的增增删删
+# 三版 = 三种交付任务量：给 AI 的信息多少不同，槽位集合也不同，不是换个说法
+# key 沿用 standard/pro/minimal 只是历史标识，显示名以 VERSION_NAMES 为准
 VERSION_NAMES = {
-    "standard": "轻松版",
-    "pro": "严谨版",
-    "minimal": "创意版",
+    "standard": "省事版",
+    "pro": "说清版",
+    "minimal": "交付版",
 }
 
 VERSION_PURPOSE = {
-    "standard": "轻松版：说得自然亲切，读起来不费劲",
-    "pro": "严谨版：一条一条写清楚，做完能对照检查",
-    "minimal": "创意版：放开想象，鼓励多点新点子",
+    "standard": "省事版：一句话说清要什么，其余让 AI 自己定，最快出结果",
+    "pro": "说清版：把已经说清的信息全列上，AI 照着做，不容易跑偏",
+    "minimal": "交付版：额外写明验收标准和输出要求，能直接拿去交差",
 }
 
-# 风格要求会真实写进提示词，规则兜底时也一样，不是只换个标题
-STYLE_SLOT = "写法风格"
-STYLE_HINTS = {
-    "standard": "语气轻松自然，别太正式，像跟人好好说话",
-    "pro": "按条目写清楚，每条具体、能做到、能检查",
-    "minimal": "大胆一点，多加点想象力和新鲜点子，不用拘着",
+# 交付版才有的两个槽位——这才是它和说清版的实质差别
+EXTRA_SLOTS = {
+    "验收标准": ["结果里能逐条找到上面每一项要求", "没有空话，明确不要的也没出现"],
+    "输出要求": ["结构清楚、分点明确，能直接拿去用"],
 }
 
 
@@ -441,46 +440,49 @@ def _rule_versions(raw_prompt: str, answers: dict, profile: dict) -> list[dict]:
               if name != core and vals]
     core_text = subject or raw_prompt.strip()
 
-    # 轻松版：像跟人说话，一段带过，口语化
-    casual_parts = [f"就做一件事：{core_text}"]
+    # ---- 省事版：只给核心 + 用户回答里最关键的一项，别的一律不写 ----
+    # 给 AI 的信息最少，它自由发挥的空间最大，出结果最快。
+    quick_slots = {core: list(base_slots.get(core, []))}
+    if others:
+        key_name, key_vals = others[0]   # 用户回答里排第一的，就是最在意的
+        quick_slots[key_name] = list(key_vals)
+    # 省事版只用第一小段（逗号前），不把用户整句话原样塞进来
+    quick_subject = re.split(r"[，,。；;\s]", core_text)[0].strip() or core_text
+    quick_bits = [f"请{quick_subject}"]
+    if others:
+        quick_bits.append(f"{key_name}{'、'.join(str(x) for x in key_vals)}")
+    if negative:
+        quick_bits.append(f"别出现{negative}")
+    quick_bits.append("其余你看着办。")
+    quick = "，".join(quick_bits) + "。"
+
+    # ---- 说清版：把已经说清的信息全列上，一条不漏 ----
+    clear_slots = copy.deepcopy(base_slots)
+    clear_lines = [f"任务：{core_text}"]
     for name, vals in others:
-        casual_parts.append(f"{name}嘛，{('、'.join(str(x) for x in vals))}就好")
+        clear_lines.append(f"- {name}：{'；'.join(str(x) for x in vals)}")
     if negative:
-        casual_parts.append(f"对了，别出现{negative}")
-    casual_parts.append("别想太复杂，自然舒服地来就行。")
-    casual = "，".join(casual_parts)
+        clear_lines.append(f"- 明确不要：{negative}")
+    clear = "\n".join(clear_lines)
 
-    # 严谨版：编号清单 + 验收标准，逐条可核对
-    strict_lines = [f"任务：{core_text}", "要求："]
-    for i, (name, vals) in enumerate(others, 1):
-        strict_lines.append(f"{i}. {name}：{'；'.join(str(x) for x in vals)}")
-    strict_lines.append(f"{len(others) + 1}. 写法风格：{STYLE_HINTS['pro']}")
-    if negative:
-        strict_lines.append(f"{len(others) + 2}. 明确排除：{negative}")
-    strict_lines.append("验收：结果里能逐条对应上面的编号要求。")
-    strict = "\n".join(strict_lines)
-
-    # 创意版：一句完整的话，把要求揉进去，鼓励发挥
-    creative_bits = [core_text]
+    # ---- 交付版：说清版的内容 + 验收标准和输出要求，槽位集合更大 ----
+    delivery_slots = copy.deepcopy(base_slots)
+    for extra_name, extra_vals in EXTRA_SLOTS.items():
+        delivery_slots[extra_name] = list(extra_vals)
+    delivery_lines = [f"# 任务：{core_text}", "", "## 具体要求"]
     for name, vals in others:
-        creative_bits.append(f"{name}是{'、'.join(str(x) for x in vals)}")
-    creative_bits.append(STYLE_HINTS["minimal"])
+        delivery_lines.append(f"- {name}：{'；'.join(str(x) for x in vals)}")
     if negative:
-        creative_bits.append(f"但是不要{negative}")
-    creative = "，".join(creative_bits) + "。"
-
-    casual_slots = copy.deepcopy(base_slots)
-    casual_slots[STYLE_SLOT] = [STYLE_HINTS["standard"]]
-    strict_slots = {core: list(base_slots.get(core, []))}
-    strict_slots.update({name: list(vals) for name, vals in others})
-    strict_slots[STYLE_SLOT] = [STYLE_HINTS["pro"]]
-    creative_slots = copy.deepcopy(base_slots)
-    creative_slots[STYLE_SLOT] = [STYLE_HINTS["minimal"]]
+        delivery_lines.append(f"- 排除内容：{negative}")
+    for extra_name, extra_vals in EXTRA_SLOTS.items():
+        delivery_lines.extend(["", f"## {extra_name}"])
+        delivery_lines.extend(f"- {x}" for x in extra_vals)
+    delivery = "\n".join(delivery_lines)
 
     return [
-        _make_version("standard", casual, negative, casual_slots, profile, "内置规则"),
-        _make_version("pro", strict, negative, strict_slots, profile, "内置规则"),
-        _make_version("minimal", creative, negative, creative_slots, profile, "内置规则"),
+        _make_version("standard", quick, negative, quick_slots, profile, "内置规则"),
+        _make_version("pro", clear, negative, clear_slots, profile, "内置规则"),
+        _make_version("minimal", delivery, negative, delivery_slots, profile, "内置规则"),
     ]
 
 
