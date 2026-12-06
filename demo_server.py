@@ -87,15 +87,11 @@ class Handler(BaseHTTPRequestHandler):
                 })
                 return
 
-            if self.path in ("/api/revise", "/api/undo", "/api/redo",
-                             "/api/addslot", "/api/resolve", "/api/conflicts"):
+            if self.path in ("/api/revise", "/api/undo", "/api/redo", "/api/addslot"):
                 key = data.get("key")
                 version = optimizer.get_version(LAST["versions"], key)
                 if version is None:
                     self._send({"error": "请先生成三版"}, 400)
-                    return
-                if self.path == "/api/conflicts":
-                    self._send({"冲突": optimizer.conflict_options(version)})
                     return
                 if self.path == "/api/undo":
                     updated = optimizer.undo(version)
@@ -104,9 +100,6 @@ class Handler(BaseHTTPRequestHandler):
                 elif self.path == "/api/addslot":
                     updated = optimizer.add_custom_slot(
                         version, str(data.get("name") or ""), str(data.get("value") or ""))
-                elif self.path == "/api/resolve":
-                    updated = optimizer.resolve_conflict(
-                        version, str(data.get("desc") or ""), str(data.get("keep") or "A"))
                 else:
                     updated = optimizer.revise(
                         version, str(data.get("instruction") or ""),

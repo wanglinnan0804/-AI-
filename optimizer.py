@@ -39,21 +39,27 @@ from prompts.templates import (
     REVISE_V2_USER,
     VAGUE_WORDS,
     VAGUE_WORDS_V2,
-    CONFLICT_PAIRS,
-    CONFLICT_PAIRS_V2,
 )
 
+# 三版 = 三种写法风格，不是同一版的增增删删
 VERSION_NAMES = {
-    "standard": "标准版",
-    "pro": "专业增强版",
-    "minimal": "极简版",
+    "standard": "轻松版",
+    "pro": "严谨版",
+    "minimal": "创意版",
 }
 
-# 三版不是"多几条少几条"，而是三种不同用法
 VERSION_PURPOSE = {
-    "standard": "完整稳妥版：每一项都写清楚，适合直接用",
-    "pro": "严格可执行版：换成执行要求 + 验收标准，适合正式任务",
-    "minimal": "一句话极简版：所有要求压成一句，适合快速试跑",
+    "standard": "轻松版：说得自然亲切，读起来不费劲",
+    "pro": "严谨版：一条一条写清楚，做完能对照检查",
+    "minimal": "创意版：放开想象，鼓励多点新点子",
+}
+
+# 风格要求会真实写进提示词，规则兜底时也一样，不是只换个标题
+STYLE_SLOT = "写法风格"
+STYLE_HINTS = {
+    "standard": "语气轻松自然，别太正式，像跟人好好说话",
+    "pro": "按条目写清楚，每条具体、能做到、能检查",
+    "minimal": "大胆一点，多加点想象力和新鲜点子，不用拘着",
 }
 
 
@@ -260,7 +266,6 @@ def analyze(raw_prompt: str, profile: dict | None = None) -> dict:
     for word in VAGUE_WORDS_V2:
         if word in raw_prompt:
             problems.append({"类型": "模糊", "内容": f"「{word}」太笼统", "影响": "AI 不知道具体要什么"})
-    problems.extend(_check_conflicts(raw_prompt, profile))
     problems = _dedup(problems)
 
     return {
@@ -303,25 +308,10 @@ def _dedup_strings(items: list) -> list:
 
 
 # ---------------------------------------------------------------------------
-# 一致性检查：替代无意义的数字打分
+# 轻量检查：只提示空话和空输入，不做冲突检测、不打数字分
 # ---------------------------------------------------------------------------
-def _check_conflicts(text: str, profile: dict | None = None) -> list[str]:
-    found = []
-    for group_a, group_b, desc in CONFLICT_PAIRS_V2:
-        if any(k in text for k in group_a) and any(k in text for k in group_b):
-            found.append(desc)
-    if profile and "绘画" in profile.get("任务", ""):
-        for group_a, group_b, desc in CONFLICT_PAIRS:
-            if any(k in text for k in group_a) and any(k in text for k in group_b):
-                found.append(desc)
-    return _dedup_strings(found)
-
-
 def check(text: str, negative: str = "", profile: dict | None = None) -> list[str]:
-    """只报真实问题，不给分：冲突、空话、缺主体。"""
     issues = []
-    for desc in _check_conflicts(text, profile):
-        issues.append(f"自相矛盾：{desc}")
     vague = [w for w in VAGUE_WORDS_V2 if w in text]
     if vague:
         issues.append(f"空话没落地：{'、'.join(vague[:2])}")
@@ -447,38 +437,50 @@ def _rule_versions(raw_prompt: str, answers: dict, profile: dict) -> list[dict]:
 
     negative = "，".join(base_slots.pop("负面词", [])) if "负面词" in base_slots else ""
 
-    standard = copy.deepcopy(base_slots)
+    others = [(name, vals) for name, vals in base_slots.items()
+              if name != core and vals]
+    core_text = subject or raw_prompt.strip()
 
-    # 专业版：不是标准版多加几条，而是换一种写法——执行要求 + 验收标准。
-    pro = {core: list(base_slots.get(core, []))}
-    details = [
-        f"{name}：{'；'.join(str(x) for x in vals)}"
-        for name, vals in base_slots.items()
-        if name != core and vals
-    ]
-    if details:
-        pro["执行要求"] = details[:5]
-    pro["验收标准"] = [
-        "结果里能逐条找到上面的要求",
-        "不出现互相矛盾或空泛的描述",
-    ]
-
-    # 极简版：把全部要求压成一句话，可以直接复制去试跑。
-    one_line = [subject or raw_prompt.strip()]
-    for name, vals in base_slots.items():
-        if name != core and vals:
-            one_line.append(f"{name}{'、'.join(str(x) for x in vals)}")
+    # 轻松版：像跟人说话，一段带过，口语化
+    casual_parts = [f"就做一件事：{core_text}"]
+    for name, vals in others:
+        casual_parts.append(f"{name}嘛，{('、'.join(str(x) for x in vals))}就好")
     if negative:
-        one_line.append(f"不要{negative}")
-    minimal = {core: ["，".join(one_line)]}
+        casual_parts.append(f"对了，别出现{negative}")
+    casual_parts.append("别想太复杂，自然舒服地来就行。")
+    casual = "，".join(casual_parts)
+
+    # 严谨版：编号清单 + 验收标准，逐条可核对
+    strict_lines = [f"任务：{core_text}", "要求："]
+    for i, (name, vals) in enumerate(others, 1):
+        strict_lines.append(f"{i}. {name}：{'；'.join(str(x) for x in vals)}")
+    strict_lines.append(f"{len(others) + 1}. 写法风格：{STYLE_HINTS['pro']}")
+    if negative:
+        strict_lines.append(f"{len(others) + 2}. 明确排除：{negative}")
+    strict_lines.append("验收：结果里能逐条对应上面的编号要求。")
+    strict = "\n".join(strict_lines)
+
+    # 创意版：一句完整的话，把要求揉进去，鼓励发挥
+    creative_bits = [core_text]
+    for name, vals in others:
+        creative_bits.append(f"{name}是{'、'.join(str(x) for x in vals)}")
+    creative_bits.append(STYLE_HINTS["minimal"])
+    if negative:
+        creative_bits.append(f"但是不要{negative}")
+    creative = "，".join(creative_bits) + "。"
+
+    casual_slots = copy.deepcopy(base_slots)
+    casual_slots[STYLE_SLOT] = [STYLE_HINTS["standard"]]
+    strict_slots = {core: list(base_slots.get(core, []))}
+    strict_slots.update({name: list(vals) for name, vals in others})
+    strict_slots[STYLE_SLOT] = [STYLE_HINTS["pro"]]
+    creative_slots = copy.deepcopy(base_slots)
+    creative_slots[STYLE_SLOT] = [STYLE_HINTS["minimal"]]
 
     return [
-        _make_version("standard", render(standard, profile, negative), negative,
-                      standard, profile, "内置规则"),
-        _make_version("pro", render(pro, profile, negative), negative,
-                      pro, profile, "内置规则"),
-        _make_version("minimal", render(minimal, profile, negative), negative,
-                      minimal, profile, "内置规则"),
+        _make_version("standard", casual, negative, casual_slots, profile, "内置规则"),
+        _make_version("pro", strict, negative, strict_slots, profile, "内置规则"),
+        _make_version("minimal", creative, negative, creative_slots, profile, "内置规则"),
     ]
 
 
@@ -687,70 +689,19 @@ def add_custom_slot(version: dict, name: str, value: str) -> dict:
                    f"新增要求：{name}", [f"你加了「{name}：{value}」"])
 
 
-def conflict_options(version: dict) -> list[dict]:
-    """查出提示词里互相打架的要求，给用户二选一，而不是系统替他决定。"""
-    text = version.get("text", "")
-    options = []
-    all_pairs = CONFLICT_PAIRS_V2 + (
-        CONFLICT_PAIRS if "绘画" in version.get("任务", "") else [])
-    for group_a, group_b, desc in all_pairs:
-        hit_a = [k for k in group_a if k in text]
-        hit_b = [k for k in group_b if k in text]
-        if hit_a and hit_b:
-            options.append({"描述": desc, "保留A": hit_a, "保留B": hit_b})
-    return options
-
-
-def resolve_conflict(version: dict, desc: str, keep: str) -> dict:
-    """按用户选择消解冲突：保留一边，删掉另一边的短语。"""
-    option = next((o for o in conflict_options(version) if o["描述"] == desc), None)
-    if option is None:
-        return version
-    drop = option["保留B"] if keep == "A" else option["保留A"]
-    slots = copy.deepcopy(version.get("slots", {}))
-    removed = []
-    for name in list(slots):
-        kept = []
-        for phrase in slots[name]:
-            if not any(k in phrase for k in drop):
-                kept.append(phrase)
-                continue
-            # 短语里可能同时有要保留和要删的词，只删冲突那一半，不整段丢
-            new_phrase = phrase
-            for keyword in drop:
-                new_phrase = new_phrase.replace(keyword, "")
-            new_phrase = re.sub(r"(?:同时|并且|并|、|，){2,}", "，", new_phrase)
-            new_phrase = new_phrase.strip("， 、")
-            if new_phrase:
-                kept.append(new_phrase)
-                removed.append(f"{phrase}→{new_phrase}")
-            else:
-                removed.append(phrase)
-        slots[name] = kept
-    profile = {
-        "任务": version.get("任务", "通用任务"),
-        "槽位": version.get("槽位定义") or {},
-        "核心槽位": list(version.get("slots", {}))[:1],
-    }
-    return _commit(version, slots, version.get("negative", ""), profile,
-                   "消解冲突", [f"按你的选择保留{keep}边，删掉：{'、'.join(removed[:3])}"]
-                   or [f"按你的选择保留{keep}边"])
-
-
 # ---------------------------------------------------------------------------
 # 两版对比与拼接
 # ---------------------------------------------------------------------------
 def compare(a: dict, b: dict) -> dict:
-    """逐槽位对比两版，不打分，只列差异。"""
+    """逐槽位对比两版：全部槽位都列出来，每项都能选，不只列有差异的。"""
     slots_a, slots_b = a.get("slots", {}), b.get("slots", {})
     rows = []
     for name in list(dict.fromkeys(list(slots_a) + list(slots_b))):
         va, vb = list(slots_a.get(name, [])), list(slots_b.get(name, []))
-        if va == vb:
-            continue
         rows.append({
             "槽位": name,
             "A": va, "B": vb,
+            "相同": va == vb,
             "只在A": [x for x in va if x not in vb],
             "只在B": [x for x in vb if x not in va],
         })
