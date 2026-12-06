@@ -49,6 +49,13 @@ VERSION_NAMES = {
     "minimal": "极简版",
 }
 
+# 三版不是"多几条少几条"，而是三种不同用法
+VERSION_PURPOSE = {
+    "standard": "完整稳妥版：每一项都写清楚，适合直接用",
+    "pro": "严格可执行版：换成执行要求 + 验收标准，适合正式任务",
+    "minimal": "一句话极简版：所有要求压成一句，适合快速试跑",
+}
+
 
 # ---------------------------------------------------------------------------
 # 底层：模型调用与降级
@@ -442,26 +449,28 @@ def _rule_versions(raw_prompt: str, answers: dict, profile: dict) -> list[dict]:
 
     standard = copy.deepcopy(base_slots)
 
-    # 专业增强版：把已有信息整理成验收清单，再补两条可执行的通用要求。
-    # 不写死具体领域内容，任何任务都能用。
-    pro = copy.deepcopy(base_slots)
-    checklist = [
+    # 专业版：不是标准版多加几条，而是换一种写法——执行要求 + 验收标准。
+    pro = {core: list(base_slots.get(core, []))}
+    details = [
         f"{name}：{'；'.join(str(x) for x in vals)}"
         for name, vals in base_slots.items()
         if name != core and vals
     ]
-    if checklist:
-        pro["验收清单"] = checklist[:5]
-    pro.setdefault("其他", []).extend([
-        "逐条对应上面的要求，不要写空话",
-        "每项给出能判断做到没做到的标准",
-    ])
+    if details:
+        pro["执行要求"] = details[:5]
+    pro["验收标准"] = [
+        "结果里能逐条找到上面的要求",
+        "不出现互相矛盾或空泛的描述",
+    ]
 
-    # 极简版：只留核心和第二个关键槽位，其余全部去掉。
-    minimal = {core: list(base_slots.get(core, []))}
-    for name in profile["核心槽位"][1:2]:
-        if name in base_slots:
-            minimal[name] = list(base_slots[name])
+    # 极简版：把全部要求压成一句话，可以直接复制去试跑。
+    one_line = [subject or raw_prompt.strip()]
+    for name, vals in base_slots.items():
+        if name != core and vals:
+            one_line.append(f"{name}{'、'.join(str(x) for x in vals)}")
+    if negative:
+        one_line.append(f"不要{negative}")
+    minimal = {core: ["，".join(one_line)]}
 
     return [
         _make_version("standard", render(standard, profile, negative), negative,
@@ -482,6 +491,7 @@ def _make_version(key: str, text: str, negative: str, slots: dict, profile: dict
     return {
         "key": key,
         "version": VERSION_NAMES[key],
+        "定位": VERSION_PURPOSE.get(key, ""),
         "任务": profile.get("任务", "通用任务"),
         "槽位定义": profile.get("槽位", {}),
         "slots": slots,
