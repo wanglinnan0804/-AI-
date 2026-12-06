@@ -39,15 +39,57 @@ from prompts.templates import (
     REVISE_V2_USER,
     VAGUE_WORDS,
     VAGUE_WORDS_V2,
-    CONFLICT_PAIRS,
-    CONFLICT_PAIRS_V2,
 )
 
+# 三版 = 三种优化策略：用户信息保持一致，变的是"怎么让 AI 干活"
+# 这不是同一批信息换个说法，而是三条不同的路子，可以平行拿去做对照。
+#   standard 省事版（直给）：一句话说清要什么，不规定怎么写，让 AI 自己发挥
+#   pro      说清版（结构）：列清要求，还规定输出分成哪几块、每块写什么
+#   minimal  交付版（流程）：拆成先做什么、再做什么，最后附一张自检清单
+# key 沿用 standard/pro/minimal 只是历史标识，显示名以 VERSION_NAMES 为准
 VERSION_NAMES = {
-    "standard": "标准版",
-    "pro": "专业增强版",
-    "minimal": "极简版",
+    "standard": "省事版",
+    "pro": "说清版",
+    "minimal": "交付版",
 }
+
+VERSION_PURPOSE = {
+    "standard": "省事版 · 直给：一句话说清要什么，不限结构，最快出结果",
+    "pro": "说清版 · 结构：列清要求，还规定输出分成哪几块、每块写什么",
+    "minimal": "交付版 · 流程：拆成先做什么再做什么，最后附一张自检清单",
+}
+
+# 策略槽位：这三组是"优化方法"本身，不是用户信息，正是三版的实质差别。
+# 对照组规则：三版都拿到同一批用户信息，只有策略槽位不同。
+STRATEGY_SLOTS = {
+    "pro": {
+        "输出结构": [
+            "先讲背景和目标，让 AI 知道为什么做",
+            "主体分点展开，每点配一个小标题",
+            "结尾给结论或下一步，拿到就能用",
+        ],
+    },
+    "minimal": {
+        "输出结构": [
+            "开头先明确任务目标和验收标准",
+            "主体分块展开，每块有一个清晰的小标题",
+            "结尾给出结论或可执行的下一步",
+        ],
+        "执行步骤": [
+            "第一步：分析需求，列出必须满足的要求和限制",
+            "第二步：搭好框架，确定分成哪几部分、按什么顺序",
+            "第三步：逐块完成，每写完一块对照要求检查一遍",
+            "第四步：整体通读，补上遗漏、删掉空话",
+        ],
+        "自检清单": [
+            "用户提到的每一项要求，结果里都能逐条找到",
+            "结构清楚、分点明确，没有大段堆砌",
+            "没有空话，明确不要的内容也没出现",
+        ],
+    },
+}
+
+STRATEGY_KEYS = ("输出结构", "执行步骤", "自检清单")
 
 
 # ---------------------------------------------------------------------------
@@ -253,7 +295,6 @@ def analyze(raw_prompt: str, profile: dict | None = None) -> dict:
     for word in VAGUE_WORDS_V2:
         if word in raw_prompt:
             problems.append({"类型": "模糊", "内容": f"「{word}」太笼统", "影响": "AI 不知道具体要什么"})
-    problems.extend(_check_conflicts(raw_prompt, profile))
     problems = _dedup(problems)
 
     return {
@@ -296,25 +337,10 @@ def _dedup_strings(items: list) -> list:
 
 
 # ---------------------------------------------------------------------------
-# 一致性检查：替代无意义的数字打分
+# 轻量检查：只提示空话和空输入，不做冲突检测、不打数字分
 # ---------------------------------------------------------------------------
-def _check_conflicts(text: str, profile: dict | None = None) -> list[str]:
-    found = []
-    for group_a, group_b, desc in CONFLICT_PAIRS_V2:
-        if any(k in text for k in group_a) and any(k in text for k in group_b):
-            found.append(desc)
-    if profile and "绘画" in profile.get("任务", ""):
-        for group_a, group_b, desc in CONFLICT_PAIRS:
-            if any(k in text for k in group_a) and any(k in text for k in group_b):
-                found.append(desc)
-    return _dedup_strings(found)
-
-
 def check(text: str, negative: str = "", profile: dict | None = None) -> list[str]:
-    """只报真实问题，不给分：冲突、空话、缺主体。"""
     issues = []
-    for desc in _check_conflicts(text, profile):
-        issues.append(f"自相矛盾：{desc}")
     vague = [w for w in VAGUE_WORDS_V2 if w in text]
     if vague:
         issues.append(f"空话没落地：{'、'.join(vague[:2])}")
@@ -364,21 +390,45 @@ def slots_from_text(text: str, negative: str, profile: dict) -> dict:
     return slots
 
 
-def render(slots: dict, profile: dict, negative: str = "") -> str:
-    """把槽位渲染成完整提示词。绘画走关键词串，其他任务走分块说明。"""
+def render(slots: dict, profile: dict, negative: str = "", strategy: str = "") -> str:
+    """把槽位渲染成完整提示词。strategy 决定组织方式，这样用户改写后也不会打回原形。
+
+    standard 直给：所有信息压成一句话，不分段、不列结构
+    pro      结构：分块列清要求，再规定输出怎么分块
+    minimal  流程：分块列清要求，再给执行步骤和自检清单
+    """
     core = profile.get("核心槽位") or list(slots)[:1]
     ordered = list(core) + [k for k in slots if k not in core and k != "负面词"]
     is_image = "绘画" in profile.get("任务", "") or "图片" in profile.get("任务", "")
+
+    # 省事版：一句话直给。所有用户信息都在，但不分段、不规定结构。
+    if strategy == "standard":
+        bits = []
+        for name in ordered:
+            if name in STRATEGY_KEYS:
+                continue
+            values = [str(v).strip() for v in (slots.get(name) or []) if str(v).strip()]
+            if values:
+                bits.append("、".join(values) if is_image
+                            else f"{name}{'、'.join(values)}")
+        return "，".join(bits) + "。"
+
+    # 说清版 / 交付版：分块列清，再挂上各自的策略组件
     parts = []
     for name in ordered:
-        values = [v.strip() for v in (slots.get(name) or []) if str(v).strip()]
+        if name in STRATEGY_KEYS:
+            continue
+        values = [str(v).strip() for v in (slots.get(name) or []) if str(v).strip()]
         if not values:
             continue
-        if is_image:
-            parts.append("，".join(values))
-        else:
-            parts.append(f"【{name}】{'；'.join(values)}")
-    return "\n".join(parts) if not is_image else "，".join(parts)
+        parts.append("，".join(values) if is_image else f"【{name}】{'；'.join(values)}")
+    for key in STRATEGY_KEYS:
+        values = [str(v).strip() for v in (slots.get(key) or []) if str(v).strip()]
+        if not values:
+            continue
+        parts.extend(["", f"## {key}"])
+        parts.extend(f"- {v}" for v in values)
+    return "\n".join(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -413,7 +463,7 @@ def optimize(raw_prompt: str, answers: dict | None = None, profile: dict | None 
                         key = ["standard", "pro", "minimal"][len(result)]
                     slots = item.get("slots") or slots_from_text(
                         str(item.get("text", "")), str(item.get("negative", "")), profile)
-                    text = str(item.get("text", "")).strip() or render(slots, profile)
+                    text = str(item.get("text", "")).strip() or render(slots, profile, strategy=key)
                     result.append(_make_version(key, text, str(item.get("negative", "")).strip(),
                                                 slots, profile, "模型生成"))
                 return result
@@ -424,7 +474,7 @@ def optimize(raw_prompt: str, answers: dict | None = None, profile: dict | None 
 
 
 def _rule_versions(raw_prompt: str, answers: dict, profile: dict) -> list[dict]:
-    """规则降级：按槽位拼三版，不写死具体领域内容。"""
+    """规则降级：同一批用户信息，按三种策略组织，不写死具体领域内容。"""
     subject = _extract_subject(raw_prompt)
     core = profile["核心槽位"][0] if profile.get("核心槽位") else "主体"
     base_slots = {name: [] for name in profile["槽位"]}
@@ -440,24 +490,15 @@ def _rule_versions(raw_prompt: str, answers: dict, profile: dict) -> list[dict]:
 
     negative = "，".join(base_slots.pop("负面词", [])) if "负面词" in base_slots else ""
 
-    standard = copy.deepcopy(base_slots)
-    pro = copy.deepcopy(base_slots)
-    minimal = {core: list(base_slots.get(core, []))}
-    for name in profile["核心槽位"][1:3]:
-        if name in base_slots:
-            minimal[name] = list(base_slots[name])
-
-    # 专业版：不堆砌模板话，只加一条通用的"具体化"要求
-    pro.setdefault("其他", []).append("请给出具体可执行的细节和例子")
-
-    return [
-        _make_version("standard", render(standard, profile, negative), negative,
-                      standard, profile, "内置规则"),
-        _make_version("pro", render(pro, profile, negative), negative,
-                      pro, profile, "内置规则"),
-        _make_version("minimal", render(minimal, profile, negative), negative,
-                      minimal, profile, "内置规则"),
-    ]
+    result = []
+    for key in ("standard", "pro", "minimal"):
+        # 三版共享同一批用户信息（控制变量），只按策略加不同组件
+        slots = copy.deepcopy(base_slots)
+        for strategy_name, strategy_values in STRATEGY_SLOTS.get(key, {}).items():
+            slots[strategy_name] = list(strategy_values)
+        text = render(slots, profile, negative, strategy=key)
+        result.append(_make_version(key, text, negative, slots, profile, "内置规则"))
+    return result
 
 
 def _make_version(key: str, text: str, negative: str, slots: dict, profile: dict,
@@ -469,6 +510,7 @@ def _make_version(key: str, text: str, negative: str, slots: dict, profile: dict
     return {
         "key": key,
         "version": VERSION_NAMES[key],
+        "定位": VERSION_PURPOSE.get(key, ""),
         "任务": profile.get("任务", "通用任务"),
         "槽位定义": profile.get("槽位", {}),
         "slots": slots,
@@ -591,7 +633,7 @@ def _rule_revise(slots: dict, instruction: str, profile: dict) -> tuple[dict, li
 def _commit(version: dict, slots: dict, negative: str, profile: dict,
             action: str, changed: list[str]) -> dict:
     version["_redo_stack"] = []  # 产生新修改后，重做栈作废
-    text = render(slots, profile, negative)
+    text = render(slots, profile, negative, strategy=version.get("key", ""))
     version["slots"] = slots
     version["negative"] = negative
     version["text"] = text
@@ -664,70 +706,19 @@ def add_custom_slot(version: dict, name: str, value: str) -> dict:
                    f"新增要求：{name}", [f"你加了「{name}：{value}」"])
 
 
-def conflict_options(version: dict) -> list[dict]:
-    """查出提示词里互相打架的要求，给用户二选一，而不是系统替他决定。"""
-    text = version.get("text", "")
-    options = []
-    all_pairs = CONFLICT_PAIRS_V2 + (
-        CONFLICT_PAIRS if "绘画" in version.get("任务", "") else [])
-    for group_a, group_b, desc in all_pairs:
-        hit_a = [k for k in group_a if k in text]
-        hit_b = [k for k in group_b if k in text]
-        if hit_a and hit_b:
-            options.append({"描述": desc, "保留A": hit_a, "保留B": hit_b})
-    return options
-
-
-def resolve_conflict(version: dict, desc: str, keep: str) -> dict:
-    """按用户选择消解冲突：保留一边，删掉另一边的短语。"""
-    option = next((o for o in conflict_options(version) if o["描述"] == desc), None)
-    if option is None:
-        return version
-    drop = option["保留B"] if keep == "A" else option["保留A"]
-    slots = copy.deepcopy(version.get("slots", {}))
-    removed = []
-    for name in list(slots):
-        kept = []
-        for phrase in slots[name]:
-            if not any(k in phrase for k in drop):
-                kept.append(phrase)
-                continue
-            # 短语里可能同时有要保留和要删的词，只删冲突那一半，不整段丢
-            new_phrase = phrase
-            for keyword in drop:
-                new_phrase = new_phrase.replace(keyword, "")
-            new_phrase = re.sub(r"(?:同时|并且|并|、|，){2,}", "，", new_phrase)
-            new_phrase = new_phrase.strip("， 、")
-            if new_phrase:
-                kept.append(new_phrase)
-                removed.append(f"{phrase}→{new_phrase}")
-            else:
-                removed.append(phrase)
-        slots[name] = kept
-    profile = {
-        "任务": version.get("任务", "通用任务"),
-        "槽位": version.get("槽位定义") or {},
-        "核心槽位": list(version.get("slots", {}))[:1],
-    }
-    return _commit(version, slots, version.get("negative", ""), profile,
-                   "消解冲突", [f"按你的选择保留{keep}边，删掉：{'、'.join(removed[:3])}"]
-                   or [f"按你的选择保留{keep}边"])
-
-
 # ---------------------------------------------------------------------------
 # 两版对比与拼接
 # ---------------------------------------------------------------------------
 def compare(a: dict, b: dict) -> dict:
-    """逐槽位对比两版，不打分，只列差异。"""
+    """逐槽位对比两版：全部槽位都列出来，每项都能选，不只列有差异的。"""
     slots_a, slots_b = a.get("slots", {}), b.get("slots", {})
     rows = []
     for name in list(dict.fromkeys(list(slots_a) + list(slots_b))):
         va, vb = list(slots_a.get(name, [])), list(slots_b.get(name, []))
-        if va == vb:
-            continue
         rows.append({
             "槽位": name,
             "A": va, "B": vb,
+            "相同": va == vb,
             "只在A": [x for x in va if x not in vb],
             "只在B": [x for x in vb if x not in va],
         })
