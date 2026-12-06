@@ -15,6 +15,7 @@
 
 import json
 import re
+import sys
 import urllib.error
 import urllib.request
 
@@ -82,21 +83,24 @@ def optimize(raw_prompt: str) -> list[dict]:
     return versions
 
 
-def score_prompt(prompt: str, negative: str = "") -> dict:
+def score_prompt(prompt: str, negative: str = "", weights: dict | None = None) -> dict:
     """A 模块自研：提示词质量加权打分算法。
 
-    对任意一条提示词，按 config.SCORE_WEIGHTS 的六个维度加权求总分（0~100）。
+    对任意一条提示词，按六个维度加权求总分（0~100）。
     每个维度按"命中的信号词数 / 达标命中数"计算覆盖率，再乘权重求和。
     权重与信号词表都可配置，不是写死的 if-else。
 
     Args:
         prompt:   提示词正文
         negative: 负面词（可选，参与"负面词"维度检测）
+        weights:  可选。传入用户自定义权重（见 preference_weights），
+                  不传则用 config.SCORE_WEIGHTS 默认权重。
 
     Returns:
         {"总分": 82, "等级": "良好", "维度": {...}, "命中详情": {...}}
     """
     text = (prompt or "") + "，" + (negative or "")
+    weight_table = weights or config.SCORE_WEIGHTS
 
     dim_scores = {}
     hit_details = {}
@@ -109,7 +113,7 @@ def score_prompt(prompt: str, negative: str = "") -> dict:
         # 命中几个不同的信号词
         hits = [s for s in signals if s in text]
         coverage = min(len(hits) / full_hits, 1.0)
-        weight = float(config.SCORE_WEIGHTS.get(dim, 0))
+        weight = float(weight_table.get(dim, 0))
 
         dim_scores[dim] = round(coverage * 100, 1)
         hit_details[dim] = hits[:6]
@@ -252,6 +256,142 @@ def compare_quality(raw_prompt: str, versions: list[dict]) -> dict:
         "优化后各版": after,
         "最高提升": round(best - before["总分"], 1),
     }
+
+
+# ---------------------------------------------------------------------------
+# 用户交互：让用户参与打分，而不是系统自己给自己打高分
+# ---------------------------------------------------------------------------
+# 给用户看的选项，全是人话，不出现"权重/覆盖率"这类词。
+FOCUS_OPTIONS = {
+    "1": ("场景", "画面发生在什么时候、什么环境"),
+    "2": ("构图", "主体怎么摆、镜头怎么放"),
+    "3": ("风格", "画成什么味道，比如国风、赛博"),
+    "4": ("光影", "光线和明暗氛围"),
+    "5": ("画质", "清不清楚、细节多不多"),
+    "6": ("负面词", "明确不要出现什么"),
+}
+
+
+def preference_weights(focus: list[str], boost: float = 2.0) -> dict:
+    """用户勾选"我最在意哪几项" → 这几项在打分里更重要。
+
+    做法就是把这几项的权重放大，其余不变；score_prompt 内部会自动归一化，
+    所以用户随便勾几项都不会把总分算崩。
+    """
+    weights = dict(config.SCORE_WEIGHTS)
+    for dim in focus or []:
+        if dim in weights:
+            weights[dim] = round(weights[dim] * boost, 4)
+    return weights
+
+
+def score_for_user(prompt: str, negative: str, focus: list[str]) -> dict:
+    """按用户偏好打分：同时给出"通用分"和"对你来说的分"。
+
+    两分数放一起看，用户就能明白：系统觉得不错，和我觉得不错，不是一回事。
+    """
+    base = score_prompt(prompt, negative)
+    mine = score_prompt(prompt, negative, preference_weights(focus))
+    return {
+        "通用分": base["总分"],
+        "你的分": mine["总分"],
+        "你的等级": mine["等级"],
+        "你的维度": mine["维度"],
+        "你重视": list(focus or []),
+    }
+
+
+def rank_for_user(versions: list[dict], raw_prompt: str, focus: list[str]) -> list[dict]:
+    """按用户偏好重新给三版排队，并说清楚为什么排第一。"""
+    weights = preference_weights(focus)
+    rows = []
+    for v in versions:
+        text, neg = v.get("text", ""), v.get("negative", "")
+        s = score_prompt(text, neg, weights)
+        rows.append({
+            "key": v.get("key", ""),
+            "version": v.get("version", ""),
+            "text": text,
+            "negative": neg,
+            "通用分": (v.get("质量分") or {}).get("总分", score_prompt(text, neg)["总分"]),
+            "你的分": s["总分"],
+            "你的维度": s["维度"],
+        })
+    rows.sort(key=lambda r: r["你的分"], reverse=True)
+    for idx, row in enumerate(rows, 1):
+        row["排名"] = idx
+    return rows
+
+
+def feedback_refine(version: dict, raw_prompt: str, rating: int, reason: str = "") -> dict:
+    """用户看完结果打分/吐槽 → A 把用户意见当成新的修改要求，再改一轮。
+
+    这一步让"打分"真正闭环：用户说不满意，系统不是记个数就完了，
+    而是照着用户的话改提示词，再重新打分，并把这次反馈写进优化轨迹。
+    """
+    import copy
+
+    result = copy.deepcopy(version)
+    text, neg = result.get("text", ""), result.get("negative", "")
+    review = result.get("评审") or evaluate(text, raw_prompt, neg)
+    problems = list(review.get("主要问题", []))
+
+    if rating <= 2:
+        problems.insert(0, f"用户不满意（{rating}/5）：{reason or '效果不好'}")
+    elif reason:
+        problems.append(f"用户建议：{reason}")
+
+    feedback_review = dict(review)
+    feedback_review["主要问题"] = problems[:3]
+
+    # 用户话里出现的具体画面词（黄昏/薄雾/逆光/8K…），先直接补进提示词。
+    # 这样没配 Key 时，用户的意见也能真正改变结果，而不是只记一笔。
+    additions = []
+    for detector in SCORE_DETECTORS.values():
+        for signal in detector["signals"]:
+            if signal in reason and signal not in text:
+                additions.append(signal)
+    dim_defaults = {
+        "场景": DEFAULT_SCENE, "构图": DEFAULT_COMPOSITION, "风格": "",
+        "光影": "柔和自然光，光影层次", "画质": DEFAULT_QUALITY, "负面词": "",
+    }
+    for dim, default in dim_defaults.items():
+        if dim in reason and default and default not in text:
+            additions.append(default)
+
+    if additions:
+        additions = list(dict.fromkeys(additions))[:5]
+        refined = {
+            "text": f"{text}，{'，'.join(additions)}",
+            "negative": neg,
+            "changed": [f"按你说的补上：{'、'.join(additions)}"],
+        }
+    else:
+        refined = _refine_once(text, neg, raw_prompt, feedback_review)
+
+    if refined is None:
+        result["反馈处理"] = "已记录你的意见，但规则层没有能自动修的项；可换个说法再试。"
+        return result
+
+    new_review = evaluate(refined["text"], raw_prompt, refined["negative"])
+    before_score = review.get("总分", 0)
+    result["text"] = refined["text"]
+    result["negative"] = refined["negative"]
+    result["评审"] = new_review
+    result["质量分"] = score_prompt(refined["text"], refined["negative"])
+    result.setdefault("优化轨迹", []).append({
+        "轮次": len(result.get("优化轨迹", [])) + 1,
+        "文本": refined["text"],
+        "分数": new_review["总分"],
+        "主要问题": new_review.get("主要问题", []),
+        "说明": f"用户反馈 {rating}/5：{reason or '无'}；" + "；".join(refined.get("changed", []))[:120],
+    })
+    result["反馈处理"] = (
+        f"已按你的意见改了一轮：{before_score} → {new_review['总分']} 分"
+        if new_review["总分"] >= before_score
+        else f"已尝试按你的意见修改，但新版本评分 {new_review['总分']} 低于原版 {before_score}，已保留你的意见供人工判断"
+    )
+    return result
 
 
 def analyze(raw_prompt: str) -> dict:
@@ -711,9 +851,58 @@ def _empty_versions(reason: str) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
+# 交互演示：python optimizer.py interactive
+# ---------------------------------------------------------------------------
+def run_interactive_demo():
+    """命令行版的"用户参与打分"流程，答辩可直接现场演示。"""
+    print("=== A 模块 · 交互打分演示 ===\n")
+    raw = input("说一句你想画的（例：画一个古风湖边亭子，好看一点）：").strip()
+    if not raw:
+        raw = "画一个古风湖边亭子，好看一点"
+
+    print("\n你最在意哪几项？输入编号，逗号分隔；直接回车用默认权重")
+    for num, (dim, desc) in FOCUS_OPTIONS.items():
+        print(f"  {num}. {dim} —— {desc}")
+    choice = input("\n编号：").strip()
+    focus = [FOCUS_OPTIONS[c][0]
+             for c in re.split(r"[,，\s]+", choice) if c in FOCUS_OPTIONS]
+    print(f"你重视：{'、'.join(focus) if focus else '默认六项都看'}")
+
+    print("\nA 正在诊断、生成、评审、迭代…")
+    versions = optimize(raw)
+    ranked = rank_for_user(versions, raw, focus)
+
+    print("\n=== 三版结果（按你的重视项排序）===")
+    for row in ranked:
+        print(f"\n第{row['排名']}名 {row['version']}　通用分 {row['通用分']} → 你的分 {row['你的分']}")
+        print(f"  提示词：{row['text']}")
+        print(f"  负面词：{row['negative']}")
+
+    pick = input("\n看中哪一版？输入名次 1/2/3，回车跳过反馈：").strip()
+    if pick in ("1", "2", "3"):
+        target_key = ranked[int(pick) - 1]["key"]
+        target = next(v for v in versions if v["key"] == target_key)
+        rating_raw = input("给这版打分（1-5，数字越大越满意）：").strip()
+        try:
+            rating = int(rating_raw)
+        except ValueError:
+            rating = 3
+        reason = input("哪里不满意 / 想怎么改（可直接回车）：").strip()
+        updated = feedback_refine(target, raw, rating, reason)
+        print(f"\n{updated['反馈处理']}")
+        print(f"改后提示词：{updated['text']}")
+        print(f"改后评分：{updated['评审']['总分']}　主要问题：{updated['评审']['主要问题']}")
+    print("\n演示结束。")
+
+
+# ---------------------------------------------------------------------------
 # 自测
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    if "interactive" in sys.argv:
+        run_interactive_demo()
+        sys.exit(0)
+
     test = "画一个古风湖边亭子，好看一点"
     print("输入：", test)
     print("需求分析：", json.dumps(analyze(test), ensure_ascii=False, indent=2))

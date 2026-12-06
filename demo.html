@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A 模块 · 提示词优化与交互打分</title>
+<style>
+  :root{
+    --bg:#f6f7fb; --card:#ffffff; --ink:#1d2433; --sub:#6b7280;
+    --line:#e5e7eb; --brand:#4f46e5; --brand-soft:#eef2ff;
+    --up:#d92d20; --ok:#12805c;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;line-height:1.6}
+  .wrap{max-width:1040px;margin:0 auto;padding:28px 20px 60px}
+  h1{font-size:24px;margin:0 0 6px}
+  .lead{color:var(--sub);margin:0 0 22px;font-size:14px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;
+        padding:20px;margin-bottom:18px;box-shadow:0 1px 3px rgba(16,24,40,.04)}
+  .step{font-weight:700;font-size:15px;margin-bottom:12px;display:flex;align-items:center;gap:8px}
+  .num{display:inline-flex;width:22px;height:22px;border-radius:50%;background:var(--brand);
+       color:#fff;font-size:12px;align-items:center;justify-content:center}
+  textarea,input[type=text]{width:100%;border:1px solid var(--line);border-radius:9px;
+       padding:10px 12px;font:inherit;font-size:14px;color:var(--ink);background:#fff}
+  textarea{resize:vertical;min-height:64px}
+  textarea:focus,input:focus{outline:2px solid var(--brand-soft);border-color:var(--brand)}
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:14px 0}
+  .chk{display:flex;gap:8px;align-items:flex-start;border:1px solid var(--line);
+       border-radius:9px;padding:9px 10px;cursor:pointer;font-size:13px;background:#fff}
+  .chk:hover{border-color:var(--brand)}
+  .chk input{margin-top:4px;accent-color:var(--brand)}
+  .chk small{display:block;color:var(--sub);font-size:12px}
+  button{border:0;border-radius:9px;background:var(--brand);color:#fff;font:inherit;
+         font-size:14px;font-weight:600;padding:10px 18px;cursor:pointer}
+  button:hover{filter:brightness(1.08)}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .hint{font-size:12px;color:var(--sub);margin-left:10px}
+  .diag{font-size:13px;color:var(--sub);background:#f9fafb;border-radius:9px;
+        padding:10px 12px;margin-bottom:14px}
+  .ver-list{display:grid;gap:12px}
+  .ver{border:1px solid var(--line);border-radius:11px;padding:14px;cursor:pointer;background:#fff}
+  .ver:hover{border-color:var(--brand)}
+  .ver.sel{border-color:var(--brand);background:var(--brand-soft)}
+  .ver h3{margin:0 0 6px;font-size:15px}
+  .score{font-size:13px;color:var(--sub)}
+  .score b{color:var(--up);font-size:17px}
+  .prompt{font-size:13px;margin:8px 0;word-break:break-all}
+  .neg{font-size:12px;color:var(--sub)}
+  .dims{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .dim{background:#f3f4f6;border-radius:20px;padding:2px 9px;font-size:11px;color:#4b5563}
+  .fb-row{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+  .fb-row input[type=range]{accent-color:var(--brand)}
+  .out{background:#f9fafb;border-radius:9px;padding:12px;font-size:13px;white-space:pre-wrap;
+       min-height:70px;word-break:break-all}
+  .empty{color:var(--sub);font-size:13px}
+  .msg{padding:9px 12px;border-radius:8px;margin-bottom:12px;font-size:13px}
+  .err{background:#fef3f2;color:#b42318}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>A 模块 · 提示词优化与交互打分</h1>
+  <p class="lead">不是系统自己夸自己：你先说在意什么，再看分数；不满意就吐槽，A 接着改。</p>
+
+  <div id="msg"></div>
+
+  <div class="card">
+    <div class="step"><span class="num">1</span>说一句你想画的</div>
+    <textarea id="raw">画一个古风湖边亭子，好看一点</textarea>
+
+    <div class="step" style="margin-top:16px"><span class="num">2</span>你最在意什么？（决定打分标准）</div>
+    <div class="grid" id="focus"></div>
+
+    <button id="gen">生成三版并按我的偏好打分</button>
+    <span class="hint">没配 Key 也能跑：自动用规则模式</span>
+  </div>
+
+  <div class="card">
+    <div class="step"><span class="num">3</span>看结果（按你的偏好排序，点卡片选中）</div>
+    <div class="diag" id="diag">点上面的按钮开始。</div>
+    <div class="ver-list" id="vers"></div>
+  </div>
+
+  <div class="card">
+    <div class="step"><span class="num">4</span>打分吐槽，让 A 再改一轮</div>
+    <div class="fb-row">
+      <span>已选：<b id="selName">—</b></span>
+      <label>满意度 <input type="range" id="rating" min="1" max="5" value="2"> <b id="rv">2</b> / 5</label>
+      <input type="text" id="reason" placeholder="想怎么改？例：想要黄昏薄雾，光线柔和一点" style="flex:1;min-width:260px">
+      <button id="fbBtn">按我的意见再改一版</button>
+    </div>
+    <div class="out" id="fbOut">你的反馈会出现在这里，并写进优化轨迹。</div>
+  </div>
+</div>
+
+<script>
+const DIMS = {
+  "场景":"什么时候、什么环境", "构图":"主体怎么摆、镜头怎么放",
+  "风格":"画成什么味道", "光影":"光线和明暗氛围",
+  "画质":"清不清楚、细节多不多", "负面词":"明确不要出现什么"
+};
+let ranked = [], selected = null;
+
+const $ = id => document.getElementById(id);
+$('focus').innerHTML = Object.entries(DIMS).map(([d,hint]) =>
+  `<label class="chk"><input type="checkbox" value="${d}"><span>${d}<small>${hint}</small></span></label>`
+).join('');
+
+$('rating').addEventListener('input', e => $('rv').textContent = e.target.value);
+
+function showMsg(text, isErr){
+  $('msg').innerHTML = text ? `<div class="msg ${isErr?'err':''}">${text}</div>` : '';
+}
+
+async function post(url, body){
+  const res = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'},
+                                body:JSON.stringify(body)});
+  const data = await res.json();
+  if(!res.ok) throw new Error(data.error || '请求失败');
+  return data;
+}
+
+$('gen').addEventListener('click', async () => {
+  showMsg('');
+  $('gen').disabled = true;
+  $('vers').innerHTML = '<p class="empty">正在诊断、生成、评审、迭代…</p>';
+  try{
+    const focus = [...document.querySelectorAll('#focus input:checked')].map(x=>x.value);
+    const data = await post('/api/optimize', {raw:$('raw').value.trim(), focus});
+    const d = data['诊断'];
+    const probs = (d['问题清单']||[]).slice(0,5).map(p=>`· ${p['类型']}：${p['内容']}`).join('<br>');
+    $('diag').innerHTML = `<b>需求诊断</b>　主体：${d['主体']||''}<br>` +
+      (probs || '· 没发现明显问题') +
+      `<br><b>打分标准</b>：${(data['关注']||[]).join('、')||'默认六项都看'}（勾选项在总分里更重要）`;
+    ranked = data['按你的偏好排序'] || [];
+    $('vers').innerHTML = ranked.map((v,i)=>`
+      <div class="ver ${i===0?'sel':''}" data-i="${i}">
+        <h3>第${v['排名']}名　${v['version']}</h3>
+        <div class="score">通用分 ${v['通用分']}　→　<b>你的分 ${v['你的分']}</b></div>
+        <div class="prompt">提示词：${v['text']}</div>
+        <div class="neg">负面词：${v['negative']}</div>
+        <div class="dims">${Object.entries(v['你的维度']||{}).map(([k,val])=>
+          `<span class="dim">${k} ${val}</span>`).join('')}</div>
+      </div>`).join('');
+    document.querySelectorAll('.ver').forEach(el=>el.addEventListener('click',()=>{
+      document.querySelectorAll('.ver').forEach(x=>x.classList.remove('sel'));
+      el.classList.add('sel');
+      selected = ranked[Number(el.dataset.i)];
+      $('selName').textContent = selected['version'];
+    }));
+    selected = ranked[0] || null;
+    $('selName').textContent = selected ? selected['version'] : '—';
+    $('fbOut').textContent = '选一版、打分、写下想改的地方，然后点上面的按钮。';
+  }catch(e){ showMsg(e.message, true); }
+  finally{ $('gen').disabled = false; }
+});
+
+$('fbBtn').addEventListener('click', async () => {
+  if(!selected){ showMsg('请先生成三版', true); return; }
+  showMsg('');
+  $('fbBtn').disabled = true;
+  try{
+    const data = await post('/api/feedback', {
+      key:selected['key'], rating:Number($('rating').value), reason:$('reason').value.trim()
+    });
+    const v = data['结果'];
+    const trace = (v['优化轨迹']||[]).map(s=>
+      `  第${s['轮次']}轮：${s['分数']} 分　${s['说明']||''}`).join('\n');
+    $('fbOut').textContent =
+      `你的评价：${$('rating').value}/5　${$('reason').value.trim()||'（没写具体意见）'}\n` +
+      `${v['反馈处理']}\n\n` +
+      `改后提示词：${v['text']}\n` +
+      `改后负面词：${v['negative']}\n` +
+      `评审总分：${v['评审']['总分']}　主要问题：${(v['评审']['主要问题']||[]).join('、')}\n\n` +
+      '【优化轨迹】\n' + trace;
+  }catch(e){ showMsg(e.message, true); }
+  finally{ $('fbBtn').disabled = false; }
+});
+</script>
+</body>
+</html>
