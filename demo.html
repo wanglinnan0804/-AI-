@@ -93,6 +93,8 @@
     <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
       <button class="ghost" id="compareBtn">对比两版</button>
       <button class="ghost" id="undoBtn">撤销上一轮修改</button>
+      <button class="ghost" id="redoBtn">重做</button>
+      <button class="ghost" id="conflictBtn">检查冲突</button>
     </div>
   </div>
 
@@ -103,6 +105,13 @@
       <input type="text" id="instruction" placeholder="例：语气更正式一点 / 去掉套话 / 读者改成面试官 / 加一句开场白">
       <button id="reviseBtn">发给 A 修改</button>
     </div>
+    <div class="fb-row" style="margin-top:8px">
+      <input type="text" id="customName" placeholder="自定义一项要求，如：交付格式" style="max-width:200px">
+      <input type="text" id="customValue" placeholder="具体值，如：Markdown，带表格" style="max-width:260px">
+      <button class="ghost" id="addSlotBtn">加一项要求</button>
+      <span class="hint">内置项目不够用时，自己加</span>
+    </div>
+    <div id="conflictBox" style="margin-top:10px"></div>
     <div class="log" id="reviseOut" style="margin-top:12px">每次改了什么、改前改后长什么样，都会记在这里。</div>
     <ul class="trace" id="trace"></ul>
   </div>
@@ -180,6 +189,7 @@ $('genBtn').addEventListener('click',async()=>{
     $('compareCard').style.display='block';
     $('reviseOut').textContent='选好版本后，在上方输入一句修改指令。';
     $('trace').innerHTML='';
+    $('conflictBox').innerHTML='<span class="hint">当前没发现互相打架的要求。</span>';
   }catch(e){showMsg(e.message,true);}
   finally{$('genBtn').disabled=false;}
 });
@@ -218,6 +228,7 @@ $('reviseBtn').addEventListener('click',async()=>{
     if((d['版本']['检查']||[]).length)
       card.insertAdjacentHTML('beforeend',`<div class="warn">提醒：${esc(d['版本']['检查'].join('；'))}</div>`);
     showVersion(d['版本'],`你的指令：${instruction}`);
+    loadConflicts();
     $('instruction').value='';
   }catch(e){showMsg(e.message,true);}
   finally{$('reviseBtn').disabled=false;}
@@ -232,7 +243,70 @@ $('undoBtn').addEventListener('click',async()=>{
     versions[idx]=d['版本'];
     document.querySelector(`.ver[data-k="${CSS.escape(current)}"] pre`).textContent=d['版本']['text'];
     showVersion(d['版本'],d['版本']['撤销说明']||'已撤销');
+    loadConflicts();
   }catch(e){showMsg(e.message,true);}
+});
+
+function applyVersion(v, note){
+  const idx=versions.findIndex(x=>x.key===current);
+  if(idx<0) return;
+  versions[idx]=v;
+  const card=document.querySelector(`.ver[data-k="${CSS.escape(current)}"]`);
+  if(card){
+    card.querySelector('pre').textContent=v['text'];
+    card.querySelector('.warn')?.remove();
+    if((v['检查']||[]).length)
+      card.insertAdjacentHTML('beforeend',`<div class="warn">提醒：${esc(v['检查'].join('；'))}</div>`);
+  }
+  showVersion(v,note);
+  loadConflicts();
+}
+
+async function loadConflicts(){
+  if(!current) return;
+  try{
+    const d=await post('/api/conflicts',{key:current});
+    const list=d['冲突']||[];
+    $('conflictBox').innerHTML = list.length ? list.map((o,i)=>`
+      <div class="q">
+        <b>发现冲突：${esc(o['描述'])}</b>
+        <small>你选保留哪边，A 就删掉另一边；系统不替你决定</small>
+        <button class="ghost" data-i="${i}" data-keep="A">保留「${esc((o['保留A']||[]).join('、'))}」</button>
+        <button class="ghost" data-i="${i}" data-keep="B" style="margin-left:8px">保留「${esc((o['保留B']||[]).join('、'))}」</button>
+      </div>`).join('') : '<span class="hint">当前没发现互相打架的要求。</span>';
+    document.querySelectorAll('#conflictBox button').forEach(b=>b.addEventListener('click',async()=>{
+      try{
+        const o=list[Number(b.dataset.i)];
+        const r=await post('/api/resolve',{key:current,desc:o['描述'],keep:b.dataset.keep});
+        applyVersion(r['版本'],`冲突消解：按你的选择保留${b.dataset.keep}边`);
+      }catch(e){showMsg(e.message,true);}
+    }));
+  }catch(e){showMsg(e.message,true);}
+}
+
+$('redoBtn').addEventListener('click',async()=>{
+  if(!current){showMsg('请先生成三版',true);return;}
+  try{
+    const d=await post('/api/redo',{key:current});
+    applyVersion(d['版本'],d['版本']['重做说明']||'已重做');
+  }catch(e){showMsg(e.message,true);}
+});
+
+$('addSlotBtn').addEventListener('click',async()=>{
+  if(!current){showMsg('请先生成三版',true);return;}
+  const name=$('customName').value.trim(), value=$('customValue').value.trim();
+  if(!name||!value){showMsg('自定义项的名称和值都要填',true);return;}
+  try{
+    const d=await post('/api/addslot',{key:current,name,value});
+    applyVersion(d['版本'],`新增了你自己定义的一项要求`);
+    $('customName').value=''; $('customValue').value='';
+  }catch(e){showMsg(e.message,true);}
+});
+
+$('conflictBtn').addEventListener('click',async()=>{
+  if(!current){showMsg('请先生成三版',true);return;}
+  await loadConflicts();
+  $('conflictBox').scrollIntoView({behavior:'smooth',block:'center'});
 });
 
 $('compareBtn').addEventListener('click',async()=>{

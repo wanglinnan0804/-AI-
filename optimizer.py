@@ -590,6 +590,7 @@ def _rule_revise(slots: dict, instruction: str, profile: dict) -> tuple[dict, li
 
 def _commit(version: dict, slots: dict, negative: str, profile: dict,
             action: str, changed: list[str]) -> dict:
+    version["_redo_stack"] = []  # 产生新修改后，重做栈作废
     text = render(slots, profile, negative)
     version["slots"] = slots
     version["negative"] = negative
@@ -613,7 +614,8 @@ def undo(version: dict) -> dict:
     if len(trace) < 2:
         result["撤销说明"] = "已经是最初版本，没有可撤销的修改"
         return result
-    trace.pop()
+    popped = trace.pop()
+    result.setdefault("_redo_stack", []).append(popped)
     previous = trace[-1]
     result["slots"] = copy.deepcopy(previous["slots"])
     result["text"] = previous["文本"]
@@ -622,6 +624,94 @@ def undo(version: dict) -> dict:
                            {"任务": result.get("任务", "")})
     result["撤销说明"] = f"已回到第 {previous['轮次']} 轮"
     return result
+
+
+def redo(version: dict) -> dict:
+    """把刚才撤销掉的那一步再拿回来。"""
+    result = copy.deepcopy(version)
+    stack = result.get("_redo_stack", [])
+    if not stack:
+        result["重做说明"] = "没有可重做的修改"
+        return result
+    state = stack.pop()
+    result["slots"] = copy.deepcopy(state["slots"])
+    result["text"] = state["文本"]
+    result["negative"] = state.get("负面词", "")
+    result["轨迹"].append(state)
+    result["检查"] = check(result["text"], result["negative"],
+                           {"任务": result.get("任务", "")})
+    result["重做说明"] = f"已恢复到第 {state['轮次']} 轮"
+    return result
+
+
+def add_custom_slot(version: dict, name: str, value: str) -> dict:
+    """用户自己加一项要求（内置槽位不够用时）。"""
+    name, value = (name or "").strip(), (value or "").strip()
+    if not name or not value:
+        return version
+    profile = {
+        "任务": version.get("任务", "通用任务"),
+        "槽位": version.get("槽位定义") or {},
+        "核心槽位": list(version.get("slots", {}))[:1],
+    }
+    slots = copy.deepcopy(version.get("slots", {}))
+    definition = dict(profile["槽位"])
+    definition[name] = {"说明": name, "选项": []}
+    slots.setdefault(name, [])
+    slots[name].append(value)
+    version["槽位定义"] = definition
+    return _commit(version, slots, version.get("negative", ""), profile,
+                   f"新增要求：{name}", [f"你加了「{name}：{value}」"])
+
+
+def conflict_options(version: dict) -> list[dict]:
+    """查出提示词里互相打架的要求，给用户二选一，而不是系统替他决定。"""
+    text = version.get("text", "")
+    options = []
+    all_pairs = CONFLICT_PAIRS_V2 + (
+        CONFLICT_PAIRS if "绘画" in version.get("任务", "") else [])
+    for group_a, group_b, desc in all_pairs:
+        hit_a = [k for k in group_a if k in text]
+        hit_b = [k for k in group_b if k in text]
+        if hit_a and hit_b:
+            options.append({"描述": desc, "保留A": hit_a, "保留B": hit_b})
+    return options
+
+
+def resolve_conflict(version: dict, desc: str, keep: str) -> dict:
+    """按用户选择消解冲突：保留一边，删掉另一边的短语。"""
+    option = next((o for o in conflict_options(version) if o["描述"] == desc), None)
+    if option is None:
+        return version
+    drop = option["保留B"] if keep == "A" else option["保留A"]
+    slots = copy.deepcopy(version.get("slots", {}))
+    removed = []
+    for name in list(slots):
+        kept = []
+        for phrase in slots[name]:
+            if not any(k in phrase for k in drop):
+                kept.append(phrase)
+                continue
+            # 短语里可能同时有要保留和要删的词，只删冲突那一半，不整段丢
+            new_phrase = phrase
+            for keyword in drop:
+                new_phrase = new_phrase.replace(keyword, "")
+            new_phrase = re.sub(r"(?:同时|并且|并|、|，){2,}", "，", new_phrase)
+            new_phrase = new_phrase.strip("， 、")
+            if new_phrase:
+                kept.append(new_phrase)
+                removed.append(f"{phrase}→{new_phrase}")
+            else:
+                removed.append(phrase)
+        slots[name] = kept
+    profile = {
+        "任务": version.get("任务", "通用任务"),
+        "槽位": version.get("槽位定义") or {},
+        "核心槽位": list(version.get("slots", {}))[:1],
+    }
+    return _commit(version, slots, version.get("negative", ""), profile,
+                   "消解冲突", [f"按你的选择保留{keep}边，删掉：{'、'.join(removed[:3])}"]
+                   or [f"按你的选择保留{keep}边"])
 
 
 # ---------------------------------------------------------------------------
