@@ -3,17 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>A 模块 · 提示词优化与交互打分</title>
+<title>A 模块 · 对话式提示词优化</title>
 <style>
   :root{
-    --bg:#f6f7fb; --card:#ffffff; --ink:#1d2433; --sub:#6b7280;
-    --line:#e5e7eb; --brand:#4f46e5; --brand-soft:#eef2ff;
-    --up:#d92d20; --ok:#12805c;
+    --bg:#f6f7fb; --card:#fff; --ink:#1d2433; --sub:#6b7280;
+    --line:#e5e7eb; --brand:#4f46e5; --soft:#eef2ff; --ok:#12805c; --warn:#b54708;
   }
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--ink);
        font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;line-height:1.6}
-  .wrap{max-width:1040px;margin:0 auto;padding:28px 20px 60px}
+  .wrap{max-width:1080px;margin:0 auto;padding:28px 20px 60px}
   h1{font-size:24px;margin:0 0 6px}
   .lead{color:var(--sub);margin:0 0 22px;font-size:14px}
   .card{background:var(--card);border:1px solid var(--line);border-radius:14px;
@@ -24,158 +23,254 @@
   textarea,input[type=text]{width:100%;border:1px solid var(--line);border-radius:9px;
        padding:10px 12px;font:inherit;font-size:14px;color:var(--ink);background:#fff}
   textarea{resize:vertical;min-height:64px}
-  textarea:focus,input:focus{outline:2px solid var(--brand-soft);border-color:var(--brand)}
-  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:14px 0}
-  .chk{display:flex;gap:8px;align-items:flex-start;border:1px solid var(--line);
-       border-radius:9px;padding:9px 10px;cursor:pointer;font-size:13px;background:#fff}
-  .chk:hover{border-color:var(--brand)}
-  .chk input{margin-top:4px;accent-color:var(--brand)}
-  .chk small{display:block;color:var(--sub);font-size:12px}
+  textarea:focus,input:focus{outline:2px solid var(--soft);border-color:var(--brand)}
   button{border:0;border-radius:9px;background:var(--brand);color:#fff;font:inherit;
          font-size:14px;font-weight:600;padding:10px 18px;cursor:pointer}
   button:hover{filter:brightness(1.08)}
   button:disabled{opacity:.5;cursor:not-allowed}
+  button.ghost{background:#fff;color:var(--brand);border:1px solid var(--brand)}
   .hint{font-size:12px;color:var(--sub);margin-left:10px}
-  .diag{font-size:13px;color:var(--sub);background:#f9fafb;border-radius:9px;
-        padding:10px 12px;margin-bottom:14px}
-  .ver-list{display:grid;gap:12px}
+  .task{display:inline-block;background:var(--soft);color:var(--brand);border-radius:20px;
+        padding:3px 12px;font-size:13px;font-weight:600;margin-bottom:12px}
+  .q{border:1px solid var(--line);border-radius:11px;padding:12px;margin-bottom:10px}
+  .q b{font-size:14px}
+  .q small{display:block;color:var(--sub);font-size:12px;margin:2px 0 8px}
+  .chip{display:inline-block;background:#f3f4f6;border:1px solid var(--line);border-radius:20px;
+        padding:3px 11px;font-size:12px;margin:3px 5px 0 0;cursor:pointer}
+  .chip:hover{background:var(--soft);border-color:var(--brand);color:var(--brand)}
+  .ver-list{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
   .ver{border:1px solid var(--line);border-radius:11px;padding:14px;cursor:pointer;background:#fff}
   .ver:hover{border-color:var(--brand)}
-  .ver.sel{border-color:var(--brand);background:var(--brand-soft)}
-  .ver h3{margin:0 0 6px;font-size:15px}
-  .score{font-size:13px;color:var(--sub)}
-  .score b{color:var(--up);font-size:17px}
-  .prompt{font-size:13px;margin:8px 0;word-break:break-all}
-  .neg{font-size:12px;color:var(--sub)}
-  .dims{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-  .dim{background:#f3f4f6;border-radius:20px;padding:2px 9px;font-size:11px;color:#4b5563}
-  .fb-row{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
-  .fb-row input[type=range]{accent-color:var(--brand)}
-  .out{background:#f9fafb;border-radius:9px;padding:12px;font-size:13px;white-space:pre-wrap;
-       min-height:70px;word-break:break-all}
-  .empty{color:var(--sub);font-size:13px}
+  .ver.sel{border-color:var(--brand);background:var(--soft)}
+  .ver h3{margin:0 0 8px;font-size:15px}
+  .ver pre{white-space:pre-wrap;word-break:break-word;font:inherit;font-size:13px;
+           max-height:220px;overflow:auto;color:#374151;margin:0}
+  .tag{display:inline-block;background:#f3f4f6;border-radius:6px;padding:1px 7px;
+       font-size:11px;color:#4b5563;margin:4px 4px 0 0}
+  .warn{background:#fff7ed;color:var(--warn);border-radius:8px;padding:6px 9px;
+        font-size:12px;margin-top:8px}
+  .fb-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .fb-row input[type=text]{flex:1;min-width:280px}
+  .log{background:#f9fafb;border-radius:9px;padding:12px;font-size:13px;
+       white-space:pre-wrap;min-height:60px;word-break:break-all}
+  .trace{margin:10px 0 0;padding-left:18px;font-size:12px;color:var(--sub)}
+  .trace li{margin:3px 0}
+  table{width:100%;border-collapse:collapse;font-size:13px;margin-top:10px}
+  th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+  th{background:#f9fafb}
   .msg{padding:9px 12px;border-radius:8px;margin-bottom:12px;font-size:13px}
   .err{background:#fef3f2;color:#b42318}
+  .empty{color:var(--sub);font-size:13px}
+  @media(max-width:860px){.ver-list{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>A 模块 · 提示词优化与交互打分</h1>
-  <p class="lead">不是系统自己夸自己：你先说在意什么，再看分数；不满意就吐槽，A 接着改。</p>
-
+  <h1>A 模块 · 对话式提示词优化</h1>
+  <p class="lead">先说一句你想让 AI 做什么，A 会追问关键空白；生成后用大白话继续改，还能两版对比、拼接、撤销。</p>
   <div id="msg"></div>
 
   <div class="card">
-    <div class="step"><span class="num">1</span>说一句你想画的</div>
-    <textarea id="raw">画一个古风湖边亭子，好看一点</textarea>
-
-    <div class="step" style="margin-top:16px"><span class="num">2</span>你最在意什么？（决定打分标准）</div>
-    <div class="grid" id="focus"></div>
-
-    <button id="gen">生成三版并按我的偏好打分</button>
-    <span class="hint">没配 Key 也能跑：自动用规则模式</span>
-  </div>
-
-  <div class="card">
-    <div class="step"><span class="num">3</span>看结果（按你的偏好排序，点卡片选中）</div>
-    <div class="diag" id="diag">点上面的按钮开始。</div>
-    <div class="ver-list" id="vers"></div>
-  </div>
-
-  <div class="card">
-    <div class="step"><span class="num">4</span>打分吐槽，让 A 再改一轮</div>
-    <div class="fb-row">
-      <span>已选：<b id="selName">—</b></span>
-      <label>满意度 <input type="range" id="rating" min="1" max="5" value="2"> <b id="rv">2</b> / 5</label>
-      <input type="text" id="reason" placeholder="想怎么改？例：想要黄昏薄雾，光线柔和一点" style="flex:1;min-width:260px">
-      <button id="fbBtn">按我的意见再改一版</button>
+    <div class="step"><span class="num">1</span>想到什么就说什么（不限于画画）</div>
+    <textarea id="raw" placeholder="例：写一篇给客户的道歉邮件 / 做一个3分钟科技感短视频 / 画一个古风湖边亭子">写一篇给客户的道歉邮件</textarea>
+    <div style="margin-top:10px">
+      <button id="askBtn">识别任务，看看该问我什么</button>
+      <span class="hint">任务类型自动识别，不预设只有绘画</span>
     </div>
-    <div class="out" id="fbOut">你的反馈会出现在这里，并写进优化轨迹。</div>
+  </div>
+
+  <div class="card">
+    <div class="step"><span class="num">2</span>A 追问（点选项或自己填，可跳过）</div>
+    <div id="taskLabel" class="empty">先执行第 1 步。</div>
+    <div id="questions"></div>
+    <div style="margin-top:10px"><button id="genBtn" disabled>按我的回答生成三版</button></div>
+  </div>
+
+  <div class="card">
+    <div class="step"><span class="num">3</span>三版结果（点卡片选中一版继续改）</div>
+    <div id="diag" class="empty">生成后显示诊断。</div>
+    <div class="ver-list" id="vers" style="margin-top:12px"></div>
+    <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+      <button class="ghost" id="compareBtn">对比两版</button>
+      <button class="ghost" id="undoBtn">撤销上一轮修改</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="step"><span class="num">4</span>用大白话下指令，A 改对应部分</div>
+    <div class="fb-row">
+      <span>当前：<b id="selName">—</b></span>
+      <input type="text" id="instruction" placeholder="例：语气更正式一点 / 去掉套话 / 读者改成面试官 / 加一句开场白">
+      <button id="reviseBtn">发给 A 修改</button>
+    </div>
+    <div class="log" id="reviseOut" style="margin-top:12px">每次改了什么、改前改后长什么样，都会记在这里。</div>
+    <ul class="trace" id="trace"></ul>
+  </div>
+
+  <div class="card" id="compareCard" style="display:none">
+    <div class="step"><span class="num">5</span>两版对比与拼接（每个部分选 A 或 B）</div>
+    <div id="compareOut"></div>
+    <button id="mergeBtn" style="margin-top:12px">按我的选择拼成一版</button>
+    <div class="log" id="mergeOut" style="margin-top:12px;display:none"></div>
   </div>
 </div>
 
 <script>
-const DIMS = {
-  "场景":"什么时候、什么环境", "构图":"主体怎么摆、镜头怎么放",
-  "风格":"画成什么味道", "光影":"光线和明暗氛围",
-  "画质":"清不清楚、细节多不多", "负面词":"明确不要出现什么"
-};
-let ranked = [], selected = null;
+const $=id=>document.getElementById(id);
+let profile=null, questions=[], versions=[], current=null, diff=null;
+const keys=['standard','pro','minimal'];
 
-const $ = id => document.getElementById(id);
-$('focus').innerHTML = Object.entries(DIMS).map(([d,hint]) =>
-  `<label class="chk"><input type="checkbox" value="${d}"><span>${d}<small>${hint}</small></span></label>`
-).join('');
-
-$('rating').addEventListener('input', e => $('rv').textContent = e.target.value);
-
-function showMsg(text, isErr){
-  $('msg').innerHTML = text ? `<div class="msg ${isErr?'err':''}">${text}</div>` : '';
+function showMsg(t,err){$('msg').innerHTML=t?`<div class="msg ${err?'err':''}">${t}</div>`:'';}
+async function post(url,body){
+  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const d=await r.json();
+  if(!r.ok) throw new Error(d.error||'请求失败');
+  return d;
 }
+const esc=s=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 
-async function post(url, body){
-  const res = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'},
-                                body:JSON.stringify(body)});
-  const data = await res.json();
-  if(!res.ok) throw new Error(data.error || '请求失败');
-  return data;
-}
-
-$('gen').addEventListener('click', async () => {
-  showMsg('');
-  $('gen').disabled = true;
-  $('vers').innerHTML = '<p class="empty">正在诊断、生成、评审、迭代…</p>';
+$('askBtn').addEventListener('click',async()=>{
+  showMsg(''); $('askBtn').disabled=true;
   try{
-    const focus = [...document.querySelectorAll('#focus input:checked')].map(x=>x.value);
-    const data = await post('/api/optimize', {raw:$('raw').value.trim(), focus});
-    const d = data['诊断'];
-    const probs = (d['问题清单']||[]).slice(0,5).map(p=>`· ${p['类型']}：${p['内容']}`).join('<br>');
-    $('diag').innerHTML = `<b>需求诊断</b>　主体：${d['主体']||''}<br>` +
-      (probs || '· 没发现明显问题') +
-      `<br><b>打分标准</b>：${(data['关注']||[]).join('、')||'默认六项都看'}（勾选项在总分里更重要）`;
-    ranked = data['按你的偏好排序'] || [];
-    $('vers').innerHTML = ranked.map((v,i)=>`
-      <div class="ver ${i===0?'sel':''}" data-i="${i}">
-        <h3>第${v['排名']}名　${v['version']}</h3>
-        <div class="score">通用分 ${v['通用分']}　→　<b>你的分 ${v['你的分']}</b></div>
-        <div class="prompt">提示词：${v['text']}</div>
-        <div class="neg">负面词：${v['negative']}</div>
-        <div class="dims">${Object.entries(v['你的维度']||{}).map(([k,val])=>
-          `<span class="dim">${k} ${val}</span>`).join('')}</div>
-      </div>`).join('');
-    document.querySelectorAll('.ver').forEach(el=>el.addEventListener('click',()=>{
-      document.querySelectorAll('.ver').forEach(x=>x.classList.remove('sel'));
-      el.classList.add('sel');
-      selected = ranked[Number(el.dataset.i)];
-      $('selName').textContent = selected['version'];
+    const d=await post('/api/clarify',{raw:$('raw').value.trim()});
+    profile={任务:d['任务'],槽位:d['槽位']};
+    questions=d['问题']||[];
+    $('taskLabel').innerHTML=`<span class="task">识别为：${esc(d['任务'])}</span>
+      <span class="hint">${esc(d['任务来源']||'')} · 共 ${Object.keys(d['槽位']||{}).length} 个可补部分</span>`;
+    $('questions').innerHTML=questions.map((q,i)=>`
+      <div class="q">
+        <b>${esc(q['问题'])}</b>
+        <small>${esc(q['为什么问']||'')}　（点选项填入，也可直接写自己的）</small>
+        <div>${(q['选项']||[]).map(o=>`<span class="chip" data-q="${i}" data-v="${esc(o)}">${esc(o)}</span>`).join('')}</div>
+        <input type="text" class="ans" data-slot="${esc(q['槽位'])}" placeholder="你的回答（可留空跳过）" style="margin-top:8px">
+      </div>`).join('') || '<p class="empty">这个任务信息已经够全，直接生成。</p>';
+    document.querySelectorAll('.chip').forEach(c=>c.addEventListener('click',()=>{
+      const slot=questions[Number(c.dataset.q)]['槽位'];
+      const target=[...document.querySelectorAll('.ans')].find(x=>x.dataset.slot===slot);
+      if(!target) return;
+      const val=target.value.trim();
+      target.value=val?val+'，'+c.dataset.v:c.dataset.v;
     }));
-    selected = ranked[0] || null;
-    $('selName').textContent = selected ? selected['version'] : '—';
-    $('fbOut').textContent = '选一版、打分、写下想改的地方，然后点上面的按钮。';
-  }catch(e){ showMsg(e.message, true); }
-  finally{ $('gen').disabled = false; }
+    $('genBtn').disabled=false;
+  }catch(e){showMsg(e.message,true);}
+  finally{$('askBtn').disabled=false;}
 });
 
-$('fbBtn').addEventListener('click', async () => {
-  if(!selected){ showMsg('请先生成三版', true); return; }
-  showMsg('');
-  $('fbBtn').disabled = true;
+$('genBtn').addEventListener('click',async()=>{
+  showMsg(''); $('genBtn').disabled=true;
+  const answers={};
+  document.querySelectorAll('.ans').forEach(x=>{if(x.value.trim()) answers[x.dataset.slot]=x.value.trim();});
   try{
-    const data = await post('/api/feedback', {
-      key:selected['key'], rating:Number($('rating').value), reason:$('reason').value.trim()
-    });
-    const v = data['结果'];
-    const trace = (v['优化轨迹']||[]).map(s=>
-      `  第${s['轮次']}轮：${s['分数']} 分　${s['说明']||''}`).join('\n');
-    $('fbOut').textContent =
-      `你的评价：${$('rating').value}/5　${$('reason').value.trim()||'（没写具体意见）'}\n` +
-      `${v['反馈处理']}\n\n` +
-      `改后提示词：${v['text']}\n` +
-      `改后负面词：${v['negative']}\n` +
-      `评审总分：${v['评审']['总分']}　主要问题：${(v['评审']['主要问题']||[]).join('、')}\n\n` +
-      '【优化轨迹】\n' + trace;
-  }catch(e){ showMsg(e.message, true); }
-  finally{ $('fbBtn').disabled = false; }
+    const d=await post('/api/optimize',{raw:$('raw').value.trim(),answers,profile});
+    const g=d['诊断']||{};
+    $('diag').innerHTML=`<b>诊断</b>　任务：${esc(g['任务'])}　主体：${esc(g['主体'])}<br>
+      <span class="hint">已识别：${esc((g['已有信息']||[]).join('、')||'无')}　｜　
+      待补：${esc((g['缺失维度']||[]).slice(0,4).join('、')||'无')}</span>`;
+    versions=d['版本']||[];
+    $('vers').innerHTML=versions.map((v,i)=>`
+      <div class="ver ${i===0?'sel':''}" data-k="${esc(v['key'])}">
+        <h3>${esc(v['version'])} <span class="hint">${esc(v['任务']||'')}</span></h3>
+        <pre>${esc(v['text'])}</pre>
+        <div>${Object.entries(v['slots']||{}).map(([k,val])=>
+          `<span class="tag">${esc(k)}：${esc((val||[]).join('、'))}</span>`).join('')}</div>
+        ${(v['检查']||[]).length?`<div class="warn">提醒：${esc(v['检查'].join('；'))}</div>`:''}
+      </div>`).join('');
+    document.querySelectorAll('.ver').forEach(el=>el.addEventListener('click',()=>select(el.dataset.k)));
+    select(versions[0]?.key);
+    $('compareCard').style.display='block';
+    $('reviseOut').textContent='选好版本后，在上方输入一句修改指令。';
+    $('trace').innerHTML='';
+  }catch(e){showMsg(e.message,true);}
+  finally{$('genBtn').disabled=false;}
+});
+
+function select(k){
+  current=k;
+  document.querySelectorAll('.ver').forEach(el=>el.classList.toggle('sel',el.dataset.k===k));
+  const v=versions.find(x=>x.key===k);
+  $('selName').textContent=v?v.version:'—';
+  renderTrace(v);
+}
+function renderTrace(v){
+  $('trace').innerHTML=(v?.轨迹||[]).map(s=>
+    `<li>第 ${s['轮次']} 轮 · ${esc(s['动作'])}：${esc(s['说明']||'')}</li>`).join('');
+}
+function showVersion(v,title){
+  $('reviseOut').textContent=
+    `${title}\n\n改后提示词：\n${v['text']}\n\n负面词：${v['negative']||'（无）'}\n\n`+
+    `本轮说明：${v['轨迹']?.[v['轨迹'].length-1]?.说明||''}\n`+
+    `提醒：${(v['检查']||[]).join('；')||'没有发现明显问题'}`;
+  renderTrace(v);
+}
+
+$('reviseBtn').addEventListener('click',async()=>{
+  if(!current){showMsg('请先生成三版',true);return;}
+  const instruction=$('instruction').value.trim();
+  if(!instruction){showMsg('写一句想改什么',true);return;}
+  showMsg(''); $('reviseBtn').disabled=true;
+  try{
+    const d=await post('/api/revise',{key:current,instruction});
+    const idx=versions.findIndex(v=>v.key===current);
+    versions[idx]=d['版本'];
+    const card=document.querySelector(`.ver[data-k="${CSS.escape(current)}"]`);
+    card.querySelector('pre').textContent=d['版本']['text'];
+    card.querySelector('.warn')?.remove();
+    if((d['版本']['检查']||[]).length)
+      card.insertAdjacentHTML('beforeend',`<div class="warn">提醒：${esc(d['版本']['检查'].join('；'))}</div>`);
+    showVersion(d['版本'],`你的指令：${instruction}`);
+    $('instruction').value='';
+  }catch(e){showMsg(e.message,true);}
+  finally{$('reviseBtn').disabled=false;}
+});
+
+$('undoBtn').addEventListener('click',async()=>{
+  if(!current){showMsg('请先生成三版',true);return;}
+  showMsg('');
+  try{
+    const d=await post('/api/undo',{key:current});
+    const idx=versions.findIndex(v=>v.key===current);
+    versions[idx]=d['版本'];
+    document.querySelector(`.ver[data-k="${CSS.escape(current)}"] pre`).textContent=d['版本']['text'];
+    showVersion(d['版本'],d['版本']['撤销说明']||'已撤销');
+  }catch(e){showMsg(e.message,true);}
+});
+
+$('compareBtn').addEventListener('click',async()=>{
+  if(versions.length<2){showMsg('请先生成三版',true);return;}
+  showMsg('');
+  try{
+    const d=await post('/api/compare',{a:keys[0],b:keys[1]});
+    diff=d['对比'];
+    $('compareOut').innerHTML=`
+      <p class="hint">对比 ${esc(diff['A'])} 与 ${esc(diff['B'])}，每行选一个来源；没差异的部分自动保留。</p>
+      <table><thead><tr><th>部分</th><th>${esc(diff['A'])}（A）</th><th>${esc(diff['B'])}（B）</th><th>取谁</th></tr></thead>
+      <tbody>${(diff['差异']||[]).map(r=>`
+        <tr><td>${esc(r['槽位'])}</td><td>${esc((r['A']||[]).join('、'))}</td>
+        <td>${esc((r['B']||[]).join('、'))}</td>
+        <td><select data-slot="${esc(r['槽位'])}"><option value="A">A</option><option value="B">B</option></select></td></tr>`).join('')
+        || '<tr><td colspan="4">两版目前没有差异</td></tr>'}</tbody></table>`;
+    $('mergeOut').style.display='none';
+    $('compareCard').scrollIntoView({behavior:'smooth'});
+  }catch(e){showMsg(e.message,true);}
+});
+
+$('mergeBtn').addEventListener('click',async()=>{
+  if(!diff){showMsg('请先点对比两版',true);return;}
+  const choose={};
+  document.querySelectorAll('#compareOut select').forEach(s=>choose[s.dataset.slot]=s.value);
+  showMsg('');
+  try{
+    const d=await post('/api/merge',{a:keys[0],b:keys[1],choose});
+    const v=d['版本'];
+    versions.push(v);
+    $('vers').insertAdjacentHTML('beforeend',`
+      <div class="ver sel" data-k="merged"><h3>${esc(v['version'])}</h3>
+      <pre>${esc(v['text'])}</pre></div>`);
+    document.querySelector('.ver[data-k="merged"]').addEventListener('click',()=>select('merged'));
+    select('merged');
+    $('mergeOut').style.display='block';
+    $('mergeOut').textContent=`拼接完成：${v['轨迹']?.[v['轨迹'].length-1]?.说明||''}\n\n${v['text']}`;
+  }catch(e){showMsg(e.message,true);}
 });
 </script>
 </body>

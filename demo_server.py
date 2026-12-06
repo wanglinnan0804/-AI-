@@ -1,12 +1,16 @@
-"""A 模块交互打分演示服务：只依赖 Python 标准库，不用装任何包。
+"""A 模块对话式演示服务：只用 Python 标准库，不用装任何包。
 
 运行：
     python demo_server.py
-然后浏览器打开：http://127.0.0.1:7862
+浏览器打开：http://127.0.0.1:7862
 
-提供两个接口（网页 demo.html 调用）：
-    POST /api/optimize   {raw, focus}  → 诊断 + 三版结果 + 按用户偏好排序的分数
-    POST /api/feedback   {key, rating, reason} → 按用户意见再改一轮 + 优化轨迹
+接口（demo.html 调用）：
+    POST /api/clarify   {raw}                     → 任务识别 + 追问问题
+    POST /api/optimize  {raw, answers}            → 诊断 + 三版结构化提示词
+    POST /api/revise    {key, instruction}        → 按用户指令改槽位
+    POST /api/undo      {key}                     → 撤销上一轮
+    POST /api/compare   {a, b}                    → 两版逐槽位对比
+    POST /api/merge     {a, b, choose}            → 按选择拼接两版
 
 作者：成员 A
 """
@@ -18,8 +22,7 @@ from pathlib import Path
 import optimizer
 
 HERE = Path(__file__).resolve().parent
-# 单用户演示：保存最近一次生成的三版，供 feedback 接口取用
-LAST = {"raw": "", "versions": []}
+LAST = {"raw": "", "profile": None, "versions": []}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -52,39 +55,66 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         try:
-            if self.path == "/api/optimize":
+            if self.path == "/api/clarify":
                 raw = (data.get("raw") or "").strip()
                 if not raw:
-                    self._send({"error": "先写一句你想画的"}, 400)
+                    self._send({"error": "先写下你想让 AI 做的事"}, 400)
                     return
-                focus = list(data.get("focus") or [])
-                insight = optimizer.analyze(raw)
-                versions = optimizer.optimize(raw)
+                profile = optimizer.detect_profile(raw)
                 LAST["raw"] = raw
-                LAST["versions"] = versions
+                LAST["profile"] = profile
                 self._send({
-                    "诊断": insight,
-                    "按你的偏好排序": optimizer.rank_for_user(versions, raw, focus),
-                    "关注": focus,
+                    "任务": profile["任务"],
+                    "任务来源": profile.get("来源", ""),
+                    "槽位": profile["槽位"],
+                    "问题": optimizer.clarify(raw, profile),
                 })
                 return
 
-            if self.path == "/api/feedback":
+            if self.path == "/api/optimize":
+                raw = (data.get("raw") or "").strip()
+                if not raw:
+                    self._send({"error": "先写下你想让 AI 做的事"}, 400)
+                    return
+                profile = data.get("profile") or optimizer.detect_profile(raw)
+                answers = data.get("answers") or {}
+                LAST["raw"] = raw
+                LAST["profile"] = profile
+                LAST["versions"] = optimizer.optimize(raw, answers, profile)
+                self._send({
+                    "诊断": optimizer.analyze(raw, profile),
+                    "版本": LAST["versions"],
+                })
+                return
+
+            if self.path in ("/api/revise", "/api/undo"):
                 key = data.get("key")
-                target = next((v for v in LAST["versions"] if v.get("key") == key), None)
-                if target is None:
+                version = optimizer.get_version(LAST["versions"], key)
+                if version is None:
                     self._send({"error": "请先生成三版"}, 400)
                     return
-                try:
-                    rating = int(data.get("rating", 3))
-                except (TypeError, ValueError):
-                    rating = 3
-                reason = str(data.get("reason") or "")
-                updated = optimizer.feedback_refine(target, LAST["raw"], rating, reason)
+                if self.path == "/api/undo":
+                    updated = optimizer.undo(version)
+                else:
+                    updated = optimizer.revise(
+                        version, str(data.get("instruction") or ""),
+                        LAST["raw"], LAST["profile"])
                 for i, v in enumerate(LAST["versions"]):
                     if v.get("key") == key:
                         LAST["versions"][i] = updated
-                self._send({"结果": updated})
+                self._send({"版本": updated})
+                return
+
+            if self.path in ("/api/compare", "/api/merge"):
+                a = optimizer.get_version(LAST["versions"], data.get("a"))
+                b = optimizer.get_version(LAST["versions"], data.get("b"))
+                if a is None or b is None:
+                    self._send({"error": "请先生成三版"}, 400)
+                    return
+                if self.path == "/api/compare":
+                    self._send({"对比": optimizer.compare(a, b)})
+                else:
+                    self._send({"版本": optimizer.merge(a, b, data.get("choose") or {})})
                 return
 
             self._send({"error": "not found"}, 404)
@@ -92,11 +122,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send({"error": f"运行出错：{exc}"}, 500)
 
     def log_message(self, fmt, *args):
-        pass  # 界面上不刷日志
+        pass
 
 
 if __name__ == "__main__":
     port = 7862
-    print(f"A 模块交互打分演示已启动：http://127.0.0.1:{port}")
+    print(f"A 模块对话式演示已启动：http://127.0.0.1:{port}")
     print("按 Ctrl+C 停止")
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
