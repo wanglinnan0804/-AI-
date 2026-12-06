@@ -41,7 +41,11 @@ from prompts.templates import (
     VAGUE_WORDS_V2,
 )
 
-# 三版 = 三种交付任务量：给 AI 的信息多少不同，槽位集合也不同，不是换个说法
+# 三版 = 三种优化策略：用户信息保持一致，变的是"怎么让 AI 干活"
+# 这不是同一批信息换个说法，而是三条不同的路子，可以平行拿去做对照。
+#   standard 省事版（直给）：一句话说清要什么，不规定怎么写，让 AI 自己发挥
+#   pro      说清版（结构）：列清要求，还规定输出分成哪几块、每块写什么
+#   minimal  交付版（流程）：拆成先做什么、再做什么，最后附一张自检清单
 # key 沿用 standard/pro/minimal 只是历史标识，显示名以 VERSION_NAMES 为准
 VERSION_NAMES = {
     "standard": "省事版",
@@ -50,16 +54,42 @@ VERSION_NAMES = {
 }
 
 VERSION_PURPOSE = {
-    "standard": "省事版：一句话说清要什么，其余让 AI 自己定，最快出结果",
-    "pro": "说清版：把已经说清的信息全列上，AI 照着做，不容易跑偏",
-    "minimal": "交付版：额外写明验收标准和输出要求，能直接拿去交差",
+    "standard": "省事版 · 直给：一句话说清要什么，不限结构，最快出结果",
+    "pro": "说清版 · 结构：列清要求，还规定输出分成哪几块、每块写什么",
+    "minimal": "交付版 · 流程：拆成先做什么再做什么，最后附一张自检清单",
 }
 
-# 交付版才有的两个槽位——这才是它和说清版的实质差别
-EXTRA_SLOTS = {
-    "验收标准": ["结果里能逐条找到上面每一项要求", "没有空话，明确不要的也没出现"],
-    "输出要求": ["结构清楚、分点明确，能直接拿去用"],
+# 策略槽位：这三组是"优化方法"本身，不是用户信息，正是三版的实质差别。
+# 对照组规则：三版都拿到同一批用户信息，只有策略槽位不同。
+STRATEGY_SLOTS = {
+    "pro": {
+        "输出结构": [
+            "先讲背景和目标，让 AI 知道为什么做",
+            "主体分点展开，每点配一个小标题",
+            "结尾给结论或下一步，拿到就能用",
+        ],
+    },
+    "minimal": {
+        "输出结构": [
+            "开头先明确任务目标和验收标准",
+            "主体分块展开，每块有一个清晰的小标题",
+            "结尾给出结论或可执行的下一步",
+        ],
+        "执行步骤": [
+            "第一步：分析需求，列出必须满足的要求和限制",
+            "第二步：搭好框架，确定分成哪几部分、按什么顺序",
+            "第三步：逐块完成，每写完一块对照要求检查一遍",
+            "第四步：整体通读，补上遗漏、删掉空话",
+        ],
+        "自检清单": [
+            "用户提到的每一项要求，结果里都能逐条找到",
+            "结构清楚、分点明确，没有大段堆砌",
+            "没有空话，明确不要的内容也没出现",
+        ],
+    },
 }
+
+STRATEGY_KEYS = ("输出结构", "执行步骤", "自检清单")
 
 
 # ---------------------------------------------------------------------------
@@ -360,21 +390,45 @@ def slots_from_text(text: str, negative: str, profile: dict) -> dict:
     return slots
 
 
-def render(slots: dict, profile: dict, negative: str = "") -> str:
-    """把槽位渲染成完整提示词。绘画走关键词串，其他任务走分块说明。"""
+def render(slots: dict, profile: dict, negative: str = "", strategy: str = "") -> str:
+    """把槽位渲染成完整提示词。strategy 决定组织方式，这样用户改写后也不会打回原形。
+
+    standard 直给：所有信息压成一句话，不分段、不列结构
+    pro      结构：分块列清要求，再规定输出怎么分块
+    minimal  流程：分块列清要求，再给执行步骤和自检清单
+    """
     core = profile.get("核心槽位") or list(slots)[:1]
     ordered = list(core) + [k for k in slots if k not in core and k != "负面词"]
     is_image = "绘画" in profile.get("任务", "") or "图片" in profile.get("任务", "")
+
+    # 省事版：一句话直给。所有用户信息都在，但不分段、不规定结构。
+    if strategy == "standard":
+        bits = []
+        for name in ordered:
+            if name in STRATEGY_KEYS:
+                continue
+            values = [str(v).strip() for v in (slots.get(name) or []) if str(v).strip()]
+            if values:
+                bits.append("、".join(values) if is_image
+                            else f"{name}{'、'.join(values)}")
+        return "，".join(bits) + "。"
+
+    # 说清版 / 交付版：分块列清，再挂上各自的策略组件
     parts = []
     for name in ordered:
-        values = [v.strip() for v in (slots.get(name) or []) if str(v).strip()]
+        if name in STRATEGY_KEYS:
+            continue
+        values = [str(v).strip() for v in (slots.get(name) or []) if str(v).strip()]
         if not values:
             continue
-        if is_image:
-            parts.append("，".join(values))
-        else:
-            parts.append(f"【{name}】{'；'.join(values)}")
-    return "\n".join(parts) if not is_image else "，".join(parts)
+        parts.append("，".join(values) if is_image else f"【{name}】{'；'.join(values)}")
+    for key in STRATEGY_KEYS:
+        values = [str(v).strip() for v in (slots.get(key) or []) if str(v).strip()]
+        if not values:
+            continue
+        parts.extend(["", f"## {key}"])
+        parts.extend(f"- {v}" for v in values)
+    return "\n".join(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -409,7 +463,7 @@ def optimize(raw_prompt: str, answers: dict | None = None, profile: dict | None 
                         key = ["standard", "pro", "minimal"][len(result)]
                     slots = item.get("slots") or slots_from_text(
                         str(item.get("text", "")), str(item.get("negative", "")), profile)
-                    text = str(item.get("text", "")).strip() or render(slots, profile)
+                    text = str(item.get("text", "")).strip() or render(slots, profile, strategy=key)
                     result.append(_make_version(key, text, str(item.get("negative", "")).strip(),
                                                 slots, profile, "模型生成"))
                 return result
@@ -420,7 +474,7 @@ def optimize(raw_prompt: str, answers: dict | None = None, profile: dict | None 
 
 
 def _rule_versions(raw_prompt: str, answers: dict, profile: dict) -> list[dict]:
-    """规则降级：按槽位拼三版，不写死具体领域内容。"""
+    """规则降级：同一批用户信息，按三种策略组织，不写死具体领域内容。"""
     subject = _extract_subject(raw_prompt)
     core = profile["核心槽位"][0] if profile.get("核心槽位") else "主体"
     base_slots = {name: [] for name in profile["槽位"]}
@@ -436,54 +490,15 @@ def _rule_versions(raw_prompt: str, answers: dict, profile: dict) -> list[dict]:
 
     negative = "，".join(base_slots.pop("负面词", [])) if "负面词" in base_slots else ""
 
-    others = [(name, vals) for name, vals in base_slots.items()
-              if name != core and vals]
-    core_text = subject or raw_prompt.strip()
-
-    # ---- 省事版：只给核心 + 用户回答里最关键的一项，别的一律不写 ----
-    # 给 AI 的信息最少，它自由发挥的空间最大，出结果最快。
-    quick_slots = {core: list(base_slots.get(core, []))}
-    if others:
-        key_name, key_vals = others[0]   # 用户回答里排第一的，就是最在意的
-        quick_slots[key_name] = list(key_vals)
-    # 省事版只用第一小段（逗号前），不把用户整句话原样塞进来
-    quick_subject = re.split(r"[，,。；;\s]", core_text)[0].strip() or core_text
-    quick_bits = [f"请{quick_subject}"]
-    if others:
-        quick_bits.append(f"{key_name}{'、'.join(str(x) for x in key_vals)}")
-    if negative:
-        quick_bits.append(f"别出现{negative}")
-    quick_bits.append("其余你看着办。")
-    quick = "，".join(quick_bits) + "。"
-
-    # ---- 说清版：把已经说清的信息全列上，一条不漏 ----
-    clear_slots = copy.deepcopy(base_slots)
-    clear_lines = [f"任务：{core_text}"]
-    for name, vals in others:
-        clear_lines.append(f"- {name}：{'；'.join(str(x) for x in vals)}")
-    if negative:
-        clear_lines.append(f"- 明确不要：{negative}")
-    clear = "\n".join(clear_lines)
-
-    # ---- 交付版：说清版的内容 + 验收标准和输出要求，槽位集合更大 ----
-    delivery_slots = copy.deepcopy(base_slots)
-    for extra_name, extra_vals in EXTRA_SLOTS.items():
-        delivery_slots[extra_name] = list(extra_vals)
-    delivery_lines = [f"# 任务：{core_text}", "", "## 具体要求"]
-    for name, vals in others:
-        delivery_lines.append(f"- {name}：{'；'.join(str(x) for x in vals)}")
-    if negative:
-        delivery_lines.append(f"- 排除内容：{negative}")
-    for extra_name, extra_vals in EXTRA_SLOTS.items():
-        delivery_lines.extend(["", f"## {extra_name}"])
-        delivery_lines.extend(f"- {x}" for x in extra_vals)
-    delivery = "\n".join(delivery_lines)
-
-    return [
-        _make_version("standard", quick, negative, quick_slots, profile, "内置规则"),
-        _make_version("pro", clear, negative, clear_slots, profile, "内置规则"),
-        _make_version("minimal", delivery, negative, delivery_slots, profile, "内置规则"),
-    ]
+    result = []
+    for key in ("standard", "pro", "minimal"):
+        # 三版共享同一批用户信息（控制变量），只按策略加不同组件
+        slots = copy.deepcopy(base_slots)
+        for strategy_name, strategy_values in STRATEGY_SLOTS.get(key, {}).items():
+            slots[strategy_name] = list(strategy_values)
+        text = render(slots, profile, negative, strategy=key)
+        result.append(_make_version(key, text, negative, slots, profile, "内置规则"))
+    return result
 
 
 def _make_version(key: str, text: str, negative: str, slots: dict, profile: dict,
@@ -618,7 +633,7 @@ def _rule_revise(slots: dict, instruction: str, profile: dict) -> tuple[dict, li
 def _commit(version: dict, slots: dict, negative: str, profile: dict,
             action: str, changed: list[str]) -> dict:
     version["_redo_stack"] = []  # 产生新修改后，重做栈作废
-    text = render(slots, profile, negative)
+    text = render(slots, profile, negative, strategy=version.get("key", ""))
     version["slots"] = slots
     version["negative"] = negative
     version["text"] = text

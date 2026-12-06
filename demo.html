@@ -386,7 +386,7 @@ $('compareBtn').addEventListener('click',async()=>{
     const d=await post('/api/compare',{a:keys[0],b:keys[1]});
     diff=d['对比'];
     $('compareOut').innerHTML=`
-      <p class="hint">对比 ${esc(diff['A'])} 与 ${esc(diff['B'])}，每一项都能选 A 或 B；没点的默认用 A 版。</p>
+      <p class="hint">对比 ${esc(diff['A'])} 与 ${esc(diff['B'])}：用户信息三版一样，差别在优化方法；每一项都能选 A 或 B，没点的默认用 A 版。</p>
       <table><thead><tr><th>部分</th><th>${esc(diff['A'])}（A）</th><th>${esc(diff['B'])}（B）</th><th>取谁</th></tr></thead>
       <tbody>${(diff['差异']||[]).map(r=>`
         <tr><td>${esc(r['槽位'])}</td><td>${esc((r['A']||[]).join('、'))}</td>
